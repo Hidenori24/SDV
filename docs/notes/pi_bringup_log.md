@@ -49,7 +49,7 @@
 
 ### 分かったこと
 
-**テストの失敗は、どちらも「グループから書き込めるフォルダ」を安全チェックが拒否したもの**（推測。根拠は下。umask を直して再実行して確かめる）
+**テストの失敗は、どちらも「グループから書き込めるフォルダ」を安全チェックが拒否したもの**だった。`umask 022` と `chmod -R go-w <リポジトリ>` のあとで動かし直すと、全部通った（下の「再実行」）
 
 | crate | 落ちたテスト | エラー |
 |---|---|---|
@@ -59,8 +59,29 @@
 - 落ちた sdv-picarx の 3 本は、このファイルで `spawn_workers`（`target/debug` のワーカーを起動する）を使う 3 本と、ちょうど一致する
 - `UnsafeWorkerExecutable` は、ワーカーの実行ファイルから `/` までのフォルダのどれかが、グループかほかの人から書き込めるときに返る（root 所有で sticky の `/tmp` などは例外）。`UnsafeStatePath` も、状態のフォルダやファイルが書き込める権限を持つときに返る
 - Debian 13（trixie）は pam_umask の `usergroups` を有効にしていて、ユーザー名と主グループ名が同じユーザーがログインすると umask が `0002` になる（Debian の [Bug#1111714](https://bugs.debian.org/1111714)。リリースノートに載っていないという報告）。今回のユーザーもユーザー名と主グループ名が同じ
-- CI（GitHub Actions）はログインしたシェルではないので umask は `0022`。x86-64 の Linux で通ったときも同じ。**実機で初めて出る理由が説明できる**
+- CI（GitHub Actions）はログインしたシェルではないので umask は `0022`。x86-64 の Linux で通ったときも同じ。そのため実機で初めて出た
 - FOTA のドライランは通った。ドライランのスクリプトは自分で `umask 077` にしているので、上の説明と合う
+
+**再実行**（同じコミット `2ac87ed`。コードは変えず、`umask 022` と `chmod -R go-w <リポジトリ>` だけをした）
+
+```
+== summary  (Raspberry Pi 5 Model B Rev 1.0, Debian GNU/Linux 13 (trixie), 2ac87ed)
+  PASS     0s  64-bit aarch64 system
+  INFO     0s  glibc 2.41: the prebuilt CI binaries (sdv-aarch64-binaries) can run here
+  PASS     0s  build sdv-fota
+  PASS     1s  build sdv-picarx
+  PASS     0s  test sdv-sec
+  PASS     0s  test sdv-core
+  PASS     4s  test sdv-fota
+  PASS    10s  test sdv-picarx
+  PASS     2s  FOTA dry run
+  PASS     0s  sdv-picarx-discover
+total: 17s
+RESULT: OK
+```
+
+- **sdv-picarx の結合テスト（ワーカーのプロセスを起動して、10 ms の周期の期限を見るもの）が、本物の aarch64 で初めて通った。** CI ではエミュレーションのため、コンパイルしかしていなかったもの
+- 2 回目なので、ビルドはほぼ 0 秒（1 回目のビルドが残っている）
 
 **デバイス**
 
@@ -75,6 +96,5 @@
 
 ### 次にやること
 
-- `umask 022` と `chmod -R go-w <リポジトリ>` のあとで、確認スクリプトをもう一度動かして、上の推測を確かめる
 - `sudo raspi-config nonint do_i2c 0` で I2C を有効にして再起動し、`sdv-picarx-discover` で Robot HAT が I2C で見えるかを見る
 - `network-config` が反映されなかった原因を、`cloud-init status --long` と `/var/log/cloud-init.log` で調べる
