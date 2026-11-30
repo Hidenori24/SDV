@@ -10,13 +10,15 @@
 | ステアの符号 | 左でヨーレートが正、右で負（GUI は右が + なので反転している） |
 | 設定の試験適用 | 厳しすぎる Watchdog（200 ms）を保存 → 短いバス断 → 不合格になり、自動で既定値に戻る |
 | FOTA デモ | 走行 → 停車中に更新 → 同じコースを再走行 |
+| 実機（Pi）の欄 | Pi 側の中継 `sdv-twin`（シミュレーションを流す）を起動し、接続 → 状態が表示されて時刻が進む → 切断。接続先の入力欄で Space を押しても E-STOP にならない |
 
-全部で約 15 秒、CI の `e2e` ジョブは他のジョブと並列です（公開リポジトリなので Actions は無料）。
+全部で約 17 秒、CI の `e2e` ジョブは他のジョブと並列です（公開リポジトリなので Actions は無料）。
 
 ## 実行
 ```bash
 cargo build --release --target wasm32-unknown-unknown --manifest-path rust/sdv-core/Cargo.toml
 cp rust/sdv-core/target/wasm32-unknown-unknown/release/sdv_core.wasm web/   # web/ には置かれていない（git 管理外）
+cargo build --manifest-path rust/sdv-twin/Cargo.toml                         # 実機（Pi）の欄のテストが起動する中継
 cd e2e && npm ci
 npm test                                            # CI と同じ: Chrome（channel: chrome）を使う
 E2E_BROWSER_PATH=/path/to/chromium npm test         # 手元の Chromium を指定する

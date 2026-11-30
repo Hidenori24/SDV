@@ -59,6 +59,8 @@ jobs:
         run: cargo test --manifest-path ../sdv-fota/Cargo.toml
       - name: cargo test (PiCar-X actuator mapping)
         run: cargo test --manifest-path ../sdv-picarx/Cargo.toml
+      - name: cargo test (state relay to the browser, digital twin stage A)
+        run: cargo test --manifest-path ../sdv-twin/Cargo.toml
       - name: cargo test (host-only FOTA signing tools)
         run: cargo test --manifest-path ../sdv-fota/Cargo.toml --features host-signing
       - name: cargo check (allocator-free FOTA core)
@@ -81,13 +83,13 @@ jobs:
           components: rustfmt, clippy
       - name: rustfmt (all crates)
         run: |
-          for crate in sdv-core sdv-sec sdv-fota sdv-picarx; do
+          for crate in sdv-core sdv-sec sdv-fota sdv-picarx sdv-twin; do
             echo "== $crate"
             cargo fmt --manifest-path rust/$crate/Cargo.toml -- --check
           done
       - name: clippy (errors fail the job; warnings are tolerated for now, see CONTRIBUTING.md)
         run: |
-          for crate in sdv-core sdv-sec sdv-fota sdv-picarx; do
+          for crate in sdv-core sdv-sec sdv-fota sdv-picarx sdv-twin; do
             echo "== $crate"
             cargo clippy --manifest-path rust/$crate/Cargo.toml --all-targets
           done
@@ -145,12 +147,12 @@ jobs:
           test -e /proc/sys/fs/binfmt_misc/qemu-aarch64
       - name: Build for Pi 5 (aarch64-unknown-linux-gnu)
         run: |
-          for crate in sdv-sec sdv-core sdv-fota sdv-picarx; do
+          for crate in sdv-sec sdv-core sdv-fota sdv-picarx sdv-twin; do
             cargo build --release --target aarch64-unknown-linux-gnu --manifest-path rust/$crate/Cargo.toml
           done
-      - name: Test under qemu-user (sdv-sec, sdv-core)
+      - name: Test under qemu-user (sdv-sec, sdv-core, sdv-twin)
         run: |
-          for crate in sdv-sec sdv-core; do
+          for crate in sdv-sec sdv-core sdv-twin; do
             cargo test --target aarch64-unknown-linux-gnu --manifest-path rust/$crate/Cargo.toml
           done
       - name: Test sdv-fota under qemu-user
@@ -178,6 +180,7 @@ jobs:
             rust/sdv-picarx/target/aarch64-unknown-linux-gnu/release/sdv-picarx
             rust/sdv-picarx/target/aarch64-unknown-linux-gnu/release/sdv-picarx-ecu-worker
             rust/sdv-picarx/target/aarch64-unknown-linux-gnu/release/sdv-picarx-health
+            rust/sdv-twin/target/aarch64-unknown-linux-gnu/release/sdv-twin
 
   e2e:
     name: e2e
@@ -192,6 +195,8 @@ jobs:
         run: |
           cargo build --release --target wasm32-unknown-unknown --manifest-path rust/sdv-core/Cargo.toml
           cp rust/sdv-core/target/wasm32-unknown-unknown/release/sdv_core.wasm web/
+      - name: Build the Pi-side state relay that the twin panel connects to
+        run: cargo build --manifest-path rust/sdv-twin/Cargo.toml
       - name: Install the test dependencies (playwright-core only; the browser is the Chrome of the runner image)
         working-directory: e2e
         run: npm ci

@@ -1,0 +1,159 @@
+//! Wire format `sdv-twin` v1: JSON text messages over WebSocket.
+//!
+//! On connect the relay sends one [`Hello`]; afterwards it sends [`StateFrame`]s at the source's
+//! publish rate. A viewer must check `proto` and refuse a version it does not know, because the
+//! browser page and the Pi software can be updated separately (for example the car by FOTA).
+//! Adding fields is not a version change; viewers ignore fields they do not know. Renaming,
+//! removing, or changing the meaning or unit of a field is.
+
+use sdv_core::rte::SystemState;
+use sdv_core::sim::Row;
+use serde::Serialize;
+
+/// Protocol version carried in [`Hello::proto`].
+pub const PROTOCOL_VERSION: u32 = 1;
+
+/// Where the state comes from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Source {
+    /// `sdv-core`'s simulation running on the relay host (no vehicle needed).
+    Sim,
+}
+
+/// First message on every connection.
+#[derive(Clone, Debug, Serialize)]
+pub struct Hello {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    pub proto: u32,
+    /// Relay software name and version, e.g. `sdv-twin 0.1.0`.
+    pub software: String,
+    pub source: Source,
+    /// Nominal state frames per second.
+    pub rate_hz: u32,
+    /// Always true in stage A: the relay ignores everything a viewer sends.
+    pub read_only: bool,
+}
+
+impl Hello {
+    pub fn new(source: Source, rate_hz: u32) -> Self {
+        Self {
+            kind: "hello",
+            proto: PROTOCOL_VERSION,
+            software: concat!("sdv-twin ", env!("CARGO_PKG_VERSION")).into(),
+            source,
+            rate_hz,
+            read_only: true,
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("hello serializes")
+    }
+}
+
+/// One snapshot of the vehicle. Units follow `sdv-core`: SI units, radians, and +yaw to the left.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct StateFrame {
+    #[serde(rename = "type")]
+    pub kind: &'static str,
+    /// Increments by one per published frame; a gap means the viewer missed frames.
+    pub seq: u64,
+    /// 10 ms control cycles since the source started.
+    pub tick: u64,
+    /// Source time in seconds.
+    pub t: f32,
+    pub input: Input,
+    pub cmd: Cmd,
+    pub state: State,
+    pub safety: SafetyView,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Input {
+    /// 0..1
+    pub throttle: f32,
+    /// 0..1
+    pub brake: f32,
+    /// -1..1, positive to the right (driver's view)
+    pub steer: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct Cmd {
+    /// m/s^2
+    pub drive_accel: f32,
+    /// m/s^2
+    pub brake_decel: f32,
+    /// rad, positive to the left
+    pub steer_angle: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct State {
+    /// m
+    pub x: f32,
+    /// m
+    pub y: f32,
+    /// rad, positive counter-clockwise
+    pub yaw: f32,
+    /// m/s
+    pub v: f32,
+    /// rad/s
+    pub yaw_rate: f32,
+    /// rad/s
+    pub wheel_omega: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct SafetyView {
+    pub estop: bool,
+    /// `normal`, `degraded`, or `estop`
+    pub system_state: &'static str,
+}
+
+pub fn system_state_name(state: SystemState) -> &'static str {
+    match state {
+        SystemState::Normal => "normal",
+        SystemState::Degraded => "degraded",
+        SystemState::EStop => "estop",
+    }
+}
+
+impl StateFrame {
+    pub fn from_row(seq: u64, tick: u64, row: &Row) -> Self {
+        Self {
+            kind: "state",
+            seq,
+            tick,
+            t: row.state.t,
+            input: Input {
+                throttle: row.input.throttle,
+                brake: row.input.brake,
+                steer: row.input.steer,
+            },
+            cmd: Cmd {
+                drive_accel: row.cmd.drive_accel_cmd,
+                brake_decel: row.cmd.brake_decel_cmd,
+                steer_angle: row.cmd.steer_angle_cmd,
+            },
+            state: State {
+                x: row.state.x,
+                y: row.state.y,
+                yaw: row.state.yaw,
+                v: row.state.v,
+                yaw_rate: row.state.yaw_rate,
+                wheel_omega: row.state.wheel_omega,
+            },
+            safety: SafetyView {
+                estop: row.safety.estop,
+                system_state: system_state_name(row.safety.system_state),
+            },
+        }
+    }
+
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).expect("state frame serializes")
+    }
+}

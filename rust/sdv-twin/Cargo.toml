@@ -1,0 +1,12 @@
+[package]
+name = "sdv-twin"
+version = "0.1.0"
+edition = "2021"
+license = "MIT"
+description = "Read-only WebSocket relay that streams SDV vehicle state to a browser (digital twin, stage A)"
+
+[dependencies]
+sdv-core = { path = "../sdv-core" }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tungstenite = { version = "0.30", default-features = false, features = ["handshake"] }
