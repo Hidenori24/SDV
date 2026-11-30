@@ -172,8 +172,8 @@ tmux で 3 つの窓を使います（`Ctrl+b` → `c` で新しい窓、`Ctrl+b
 rust/sdv-picarx/target/debug/sdv-picarx --config ~/picarx.json
 # 窓 2: 入力（止まっている状態を送り続ける）
 python3 tools/pi/hold_input.py
-# 窓 3: ヘルスチェック。ready と出れば成功
-rust/sdv-picarx/target/debug/sdv-picarx-health --socket /tmp/sdv-picarx-health.sock
+# 窓 3: ヘルスチェック。成功しても何も表示しない（終了コード 0）ので、echo で結果を出す
+rust/sdv-picarx/target/debug/sdv-picarx-health --socket /tmp/sdv-picarx-health.sock && echo READY || echo NOT_READY
 ```
 
 - 終わるときは、窓 2 を `Ctrl+C` で止めます。入力が古くなるので、車両アプリはモーターを止める指令を出します。そのあと窓 1 を `Ctrl+C` で止めます
