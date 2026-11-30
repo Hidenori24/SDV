@@ -288,7 +288,10 @@ fn after_a_claim_the_pi_clock_waits_for_the_first_driving_request() {
     b.next_of("control_status");
     b.claim();
     assert_eq!(b.next_of("control_status")["holder"], "you");
-    // No driving request yet: the reset state is published, but its time does not move.
+    // The simulation may still publish a frame from before the claim (the demo) after our
+    // status arrives: the reset happens on its next cycle. From the first reset frame on,
+    // with no driving request yet, the time must not move.
+    b.state_until("the reset state", |m| m["t"].as_f64().unwrap() < 0.015);
     let held = Instant::now();
     while held.elapsed() < Duration::from_millis(300) {
         let m = b.next_of("state");
