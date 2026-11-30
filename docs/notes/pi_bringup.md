@@ -126,6 +126,28 @@ GitHub Actions の `aarch64` ジョブは、ビルド済みのバイナリ（成
 - **フォーマットは中身を消します。** `lsblk` で対象のデバイスを必ず確かめてから行います。手順は [fota-pi5-operations.md](../design/fota-pi5-operations.md) の「Allocate the SDV data volume」以降です
 - 署名鍵（seed）は Pi に置きません。パッケージの署名は別のパソコンで行い、Pi には公開鍵だけを置きます
 
+#### USB メモリをフォーマットせずに試す（ファイルをループデバイスにする）
+置き場所の形だけを先に用意するなら、本物のデバイスは要りません。**SD の中に 1 GiB のファイルを作り、それを ext4（ラベル `SDV_FOTA`）にして、ループデバイスとしてつなぎます。** OS とは別のファイルシステムになるので、FOTA の「別のファイルシステムか」の確認も、mount ユニットもそのまま使えます。消えるのはこのファイルの中身だけです。
+
+```sh
+umask 022
+cd ~/SDV
+sudo fallocate -l 1G /srv/sdv-fota.img
+sudo mkfs.ext4 -q -L SDV_FOTA /srv/sdv-fota.img         # ファイルをフォーマットする（デバイスではない）
+sudo losetup -f --show /srv/sdv-fota.img                # /dev/loop0 などが表示される
+ls -l /dev/disk/by-label/SDV_FOTA                       # ../../loop0 のように、ループデバイスを指していること
+sudo install -d -o root -g root -m 0755 /var/lib/sdv-fota
+sudo install -m 0644 'deploy/systemd/var-lib-sdv\x2dfota.mount' /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now 'var-lib-sdv\x2dfota.mount'
+findmnt --mountpoint /var/lib/sdv-fota                  # SOURCE が /dev/loop0 なら完了
+```
+
+- `losetup` のつなぎは、**再起動すると外れます**。そのときは mount ユニットが失敗して、FOTA の道具とサービスは止まったままになります（空のフォルダに黙って書かないための作り）。再起動のあとは `sudo losetup -f /srv/sdv-fota.img` と `sudo systemctl start 'var-lib-sdv\x2dfota.mount'` をやり直します
+- `/dev/disk/by-label/SDV_FOTA` がループデバイスでも作られるかは、実機ではまだ確かめていません（未確認）
+- 本番の形（USB メモリや SD のパーティション）に移るときは、ファイルの中身を移すのではなく、[fota-pi5-operations.md](../design/fota-pi5-operations.md) の手順で最初から作り直します
+- この先の「最初のイメージを入れる」（`sdv-fota init` と systemd のサービス）は、fota-pi5-operations.md の「Provision the first image」以降です
+
 ### 段階 2a: 出力ゼロで、車両アプリを実機で通しで動かす（較正の前）
 較正の前に、出力が無効の設定（`pi5.disabled.example.json`）のまま、車両アプリ（`sdv-picarx`）を実機で動かします。I2C で Robot HAT に PWM 0 を書き、GPIO の方向の線を取り、10 ms の周期を回し、ヘルスチェックが ready になるところまでを確かめます。
 
