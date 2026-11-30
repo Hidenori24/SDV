@@ -113,3 +113,12 @@ RESULT: OK
 - 手順書には、`ls` の前に `sudo udevadm settle` を入れた
 - 再起動するとループデバイスは外れる。そのときは `losetup` と mount ユニットの `start` をやり直す
 
+## 2026-12-01（続き）: 段階 2a、出力ゼロで車両アプリを実機で動かした
+
+- `i2cdetect -y 1`: 問題なし（Robot HAT が I2C で見えた、と本人が確認）
+- 設定は `pi5.disabled.example.json` の `gpio_chip` を `/dev/gpiochip0` にしただけ（駆動の出力は 0）
+- `sdv-picarx` と `tools/pi/hold_input.py`（E-Stop をかけたまま速度 0 を送る）を同時に動かした。入力は約 35 秒で 1762 フレーム
+- `sdv-picarx-health` は `READY`（成功しても何も表示しないので、`&& echo READY` で確かめた）
+- 入力を止めると、車両アプリは `Cycle { source: Sample { source: Input(StaleInput), .. } }` で止まった。**入力が途絶えたら止まる**ことを、実機で確かめられた
+- I2C・GPIO・周期の遅れのエラーは出なかった
+
