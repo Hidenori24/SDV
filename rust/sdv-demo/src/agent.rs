@@ -1,0 +1,595 @@
+//! The car agent's update steps (FW through `sdv-fota`, Config through the vehicle host's
+//! `core_config`), with every outside command behind [`System`] so the steps can be tested.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use crate::protocol::{from_hex, CarEvent, Step};
+
+/// Everything the update steps do outside this process.
+pub trait System {
+    /// Run a program; returns its exit code and its stdout and stderr together.
+    fn run(&mut self, program: &str, args: &[String]) -> io::Result<(i32, String)>;
+    fn fetch(&mut self, url: &str, dest: &Path) -> io::Result<()>;
+    fn read(&mut self, path: &Path) -> io::Result<String>;
+    /// Replace the file in one step (write a temporary file, then rename).
+    fn write(&mut self, path: &Path, text: &str) -> io::Result<()>;
+    fn sleep(&mut self, duration: Duration);
+}
+
+pub struct UpdateSettings {
+    pub fota_program: String,
+    pub fota_state_root: PathBuf,
+    pub launcher_service: String,
+    pub health_program: String,
+    pub health_socket: PathBuf,
+    pub core_config: PathBuf,
+    pub config_public_key: [u8; 32],
+    pub config_schema: u32,
+    pub signal_if_version: u32,
+    pub download_path: PathBuf,
+    pub trial_timeout: Duration,
+    pub config_health_timeout: Duration,
+}
+
+/// Sends input datagrams to the vehicle host. The host's socket disappears while it restarts
+/// (an update), so a failed send is counted, never fatal.
+pub struct InputSender {
+    socket: std::os::unix::net::UnixDatagram,
+    path: PathBuf,
+    errors: u64,
+}
+
+impl InputSender {
+    pub fn new(path: &Path) -> io::Result<Self> {
+        Ok(Self {
+            socket: std::os::unix::net::UnixDatagram::unbound()?,
+            path: path.to_path_buf(),
+            errors: 0,
+        })
+    }
+
+    pub fn send(&mut self, packet: &str) {
+        if self.socket.send_to(packet.as_bytes(), &self.path).is_err() {
+            self.errors += 1;
+        }
+    }
+
+    pub fn errors(&self) -> u64 {
+        self.errors
+    }
+}
+
+const POLL: Duration = Duration::from_millis(500);
+
+fn progress(sink: &mut dyn FnMut(CarEvent), step: Step, detail: impl Into<String>) {
+    sink(CarEvent::Progress {
+        step,
+        detail: detail.into(),
+    });
+}
+
+fn reject(sink: &mut dyn FnMut(CarEvent), detail: impl Into<String>) -> Step {
+    progress(sink, Step::Rejected, detail);
+    Step::Rejected
+}
+
+/// `active_version` and `trial_version` from `sdv-fota status`.
+pub fn parse_status(text: &str) -> (Option<String>, Option<String>) {
+    let field = |name: &str| {
+        text.lines()
+            .find_map(|line| line.strip_prefix(name))
+            .map(|value| value.trim().to_owned())
+    };
+    (field("active_version:"), field("trial_version:"))
+}
+
+fn last_line(text: &str) -> String {
+    text.lines()
+        .rev()
+        .find(|line| !line.trim().is_empty())
+        .unwrap_or("")
+        .trim()
+        .to_owned()
+}
+
+fn restart(system: &mut dyn System, settings: &UpdateSettings) -> io::Result<(i32, String)> {
+    system.run(
+        "systemctl",
+        &["restart".into(), settings.launcher_service.clone()],
+    )
+}
+
+pub fn fota_status(
+    system: &mut dyn System,
+    settings: &UpdateSettings,
+) -> (Option<String>, Option<String>) {
+    let args = vec![
+        "status".into(),
+        "--state-root".into(),
+        settings.fota_state_root.display().to_string(),
+    ];
+    match system.run(&settings.fota_program, &args) {
+        Ok((0, text)) => parse_status(&text),
+        _ => (None, None),
+    }
+}
+
+/// Fetch, install into the inactive slot, restart into the trial, and watch until the launcher
+/// commits or rolls back. Refused unless the car is stationary.
+pub fn install_fw(
+    system: &mut dyn System,
+    settings: &UpdateSettings,
+    stationary: bool,
+    package_url: &str,
+    version: &str,
+    sink: &mut dyn FnMut(CarEvent),
+) -> Step {
+    if !stationary {
+        return reject(
+            sink,
+            "車が止まってから更新します（スロットル 0 が 2 秒、推定速度 0）",
+        );
+    }
+    progress(sink, Step::Fetch, package_url);
+    if let Err(error) = system.fetch(package_url, &settings.download_path) {
+        return reject(sink, format!("パッケージを取れません: {error}"));
+    }
+    progress(
+        sink,
+        Step::Verify,
+        "署名・版・互換の検査（sdv-fota install）",
+    );
+    let args: Vec<String> = [
+        "install",
+        "--state-root",
+        &settings.fota_state_root.display().to_string(),
+        "--package",
+        &settings.download_path.display().to_string(),
+        "--target",
+        "vehicle",
+        "--config-schema",
+        &settings.config_schema.to_string(),
+        "--signal-if-version",
+        &settings.signal_if_version.to_string(),
+        "--trial-boots",
+        "1",
+    ]
+    .iter()
+    .map(|arg| arg.to_string())
+    .collect();
+    match system.run(&settings.fota_program, &args) {
+        Ok((0, _)) => progress(
+            sink,
+            Step::Write,
+            format!("{version} を空いている面に書き込みました"),
+        ),
+        Ok((_, text)) => return reject(sink, last_line(&text)),
+        Err(error) => return reject(sink, format!("sdv-fota を実行できません: {error}")),
+    }
+    progress(sink, Step::Restart, "試験起動のために再起動します");
+    if !matches!(restart(system, settings), Ok((0, _))) {
+        return reject(sink, "launcher を再起動できません");
+    }
+    let mut waited = Duration::ZERO;
+    let mut saw_trial = false;
+    while waited <= settings.trial_timeout {
+        match fota_status(system, settings) {
+            (_, Some(trial)) if !saw_trial => {
+                saw_trial = true;
+                progress(
+                    sink,
+                    Step::Trial,
+                    format!("{trial} を試験起動中（health を待っています）"),
+                );
+            }
+            (Some(active), None) => {
+                if active == version {
+                    progress(sink, Step::Healthy, "health に合格");
+                    progress(sink, Step::Committed, format!("{version} に確定"));
+                    return Step::Committed;
+                }
+                progress(
+                    sink,
+                    Step::RolledBack,
+                    format!("{version} は不合格。{active} に戻りました"),
+                );
+                return Step::RolledBack;
+            }
+            _ => {}
+        }
+        system.sleep(POLL);
+        waited += POLL;
+    }
+    reject(sink, "試験起動の結果が時間内に出ませんでした")
+}
+
+fn healthy_within(system: &mut dyn System, settings: &UpdateSettings) -> bool {
+    let args = vec![
+        "--socket".into(),
+        settings.health_socket.display().to_string(),
+    ];
+    let mut waited = Duration::ZERO;
+    while waited <= settings.config_health_timeout {
+        if matches!(system.run(&settings.health_program, &args), Ok((0, _))) {
+            return true;
+        }
+        system.sleep(Duration::from_millis(250));
+        waited += Duration::from_millis(250);
+    }
+    false
+}
+
+/// Verify the signature first, then the values (ADR-0003), then swap the file, restart, and keep
+/// it only if the vehicle host reports healthy in time. Otherwise the previous file comes back.
+pub fn apply_config(
+    system: &mut dyn System,
+    settings: &UpdateSettings,
+    stationary: bool,
+    config_json: &str,
+    signature_hex: &str,
+    sink: &mut dyn FnMut(CarEvent),
+) -> Step {
+    if !stationary {
+        return reject(
+            sink,
+            "車が止まってから更新します（スロットル 0 が 2 秒、推定速度 0）",
+        );
+    }
+    progress(sink, Step::Verify, "Config の署名と値の検査");
+    let signature: Option<[u8; 64]> =
+        from_hex(signature_hex).and_then(|bytes| bytes.try_into().ok());
+    let verified = signature.is_some_and(|signature| {
+        sdv_sec::ed25519_verify(
+            &settings.config_public_key,
+            config_json.as_bytes(),
+            &signature,
+        )
+        .is_ok()
+    });
+    if !verified {
+        return reject(sink, "Config の署名が合いません");
+    }
+    if let Err(errors) = sdv_core::config::parse(config_json) {
+        let reasons: Vec<String> = errors
+            .iter()
+            .map(|e| format!("{}: {}", e.path, e.reason))
+            .collect();
+        return reject(
+            sink,
+            format!("Config の値が範囲外です: {}", reasons.join("; ")),
+        );
+    }
+    let previous = system.read(&settings.core_config).ok();
+    let backup = PathBuf::from(format!("{}.prev", settings.core_config.display()));
+    if let Some(previous) = &previous {
+        if let Err(error) = system.write(&backup, previous) {
+            return reject(sink, format!("前の Config を残せません: {error}"));
+        }
+    }
+    if let Err(error) = system.write(&settings.core_config, config_json) {
+        return reject(sink, format!("Config を書けません: {error}"));
+    }
+    progress(sink, Step::Write, "Config を置き換えました");
+    progress(sink, Step::Restart, "新しい Config で再起動します");
+    let _ = restart(system, settings);
+    // Give the old process time to go away, so its READY is not taken for the new one's.
+    system.sleep(Duration::from_secs(1));
+    progress(sink, Step::Trial, "health を待っています");
+    if healthy_within(system, settings) {
+        progress(sink, Step::Healthy, "health に合格");
+        progress(sink, Step::Committed, "新しい Config に確定");
+        return Step::Committed;
+    }
+    if let Some(previous) = previous {
+        let _ = system.write(&settings.core_config, &previous);
+    }
+    let _ = restart(system, settings);
+    progress(
+        sink,
+        Step::RolledBack,
+        "health が合格しないので、前の Config に戻しました",
+    );
+    Step::RolledBack
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::protocol::{CarEvent, Step};
+    use std::collections::VecDeque;
+
+    #[derive(Default)]
+    struct FakeSystem {
+        calls: Vec<String>,
+        /// Replies to `run`, in order; missing replies are `(0, "")`.
+        replies: VecDeque<(i32, String)>,
+        files: std::collections::BTreeMap<PathBuf, String>,
+        health_ok: VecDeque<bool>,
+    }
+
+    impl System for FakeSystem {
+        fn run(&mut self, program: &str, args: &[String]) -> io::Result<(i32, String)> {
+            let line = format!("{program} {}", args.join(" "));
+            self.calls.push(line.clone());
+            if program.ends_with("health") {
+                let ok = self.health_ok.pop_front().unwrap_or(false);
+                return Ok((if ok { 0 } else { 1 }, String::new()));
+            }
+            Ok(self.replies.pop_front().unwrap_or((0, String::new())))
+        }
+        fn fetch(&mut self, url: &str, dest: &Path) -> io::Result<()> {
+            self.calls
+                .push(format!("fetch {url} -> {}", dest.display()));
+            Ok(())
+        }
+        fn read(&mut self, path: &Path) -> io::Result<String> {
+            self.files
+                .get(path)
+                .cloned()
+                .ok_or_else(|| io::ErrorKind::NotFound.into())
+        }
+        fn write(&mut self, path: &Path, text: &str) -> io::Result<()> {
+            self.files.insert(path.to_path_buf(), text.to_owned());
+            Ok(())
+        }
+        fn sleep(&mut self, _: Duration) {}
+    }
+
+    const SEED: [u8; 32] = [7; 32];
+
+    fn settings() -> UpdateSettings {
+        UpdateSettings {
+            fota_program: "sdv-fota".into(),
+            fota_state_root: "/var/lib/sdv-fota".into(),
+            launcher_service: "sdv-fota-launcher.service".into(),
+            health_program: "sdv-picarx-health".into(),
+            health_socket: "/run/sdv-picarx/health.sock".into(),
+            core_config: "/etc/sdv-picarx/core.json".into(),
+            config_public_key: sdv_sec::ed25519_public_key(&SEED),
+            config_schema: 1,
+            signal_if_version: 1,
+            download_path: "/var/lib/sdv-fota/incoming.sdvf".into(),
+            trial_timeout: Duration::from_secs(30),
+            config_health_timeout: Duration::from_secs(5),
+        }
+    }
+
+    fn steps(events: &[CarEvent]) -> Vec<Step> {
+        events
+            .iter()
+            .filter_map(|event| match event {
+                CarEvent::Progress { step, .. } => Some(*step),
+                _ => None,
+            })
+            .collect()
+    }
+
+    fn status(active: &str, trial: Option<&str>) -> (i32, String) {
+        let trial = trial.map_or("trial: none".to_owned(), |v| format!("trial_version: {v}"));
+        (
+            0,
+            format!("active_slot: a\nactive_version: {active}\n{trial}\n"),
+        )
+    }
+
+    #[test]
+    fn missing_input_socket_does_not_stop_relay() {
+        let path =
+            std::env::temp_dir().join(format!("sdv-demo-missing-{}.sock", std::process::id()));
+        let mut sender = InputSender::new(&path).unwrap();
+        sender.send("{}");
+        sender.send("{}");
+        assert_eq!(sender.errors(), 2);
+        let receiver = std::os::unix::net::UnixDatagram::bind(&path).unwrap();
+        sender.send("{\"a\":1}");
+        let mut buffer = [0u8; 64];
+        let n = receiver.recv(&mut buffer).unwrap();
+        assert_eq!(&buffer[..n], b"{\"a\":1}");
+        assert_eq!(sender.errors(), 2);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn status_lines_are_parsed() {
+        let (active, trial) =
+            parse_status("active_slot: b\nactive_version: 1.4.0\ntrial_version: 1.5.0\n");
+        assert_eq!(active.as_deref(), Some("1.4.0"));
+        assert_eq!(trial.as_deref(), Some("1.5.0"));
+        assert_eq!(parse_status("active_version: 1.0.0\ntrial: none\n").1, None);
+    }
+
+    #[test]
+    fn fw_update_commits_when_status_shows_new_version() {
+        let mut system = FakeSystem::default();
+        system.replies = VecDeque::from([
+            (0, "installed".into()),        // sdv-fota install
+            (0, String::new()),             // systemctl restart
+            status("1.4.0", Some("1.5.0")), // trial running
+            status("1.5.0", None),          // committed
+        ]);
+        let mut events = Vec::new();
+        let outcome = install_fw(
+            &mut system,
+            &settings(),
+            true,
+            "http://pc/p.sdvf",
+            "1.5.0",
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::Committed);
+        assert_eq!(
+            steps(&events),
+            [
+                Step::Fetch,
+                Step::Verify,
+                Step::Write,
+                Step::Restart,
+                Step::Trial,
+                Step::Healthy,
+                Step::Committed
+            ]
+        );
+        assert!(system.calls.iter().any(|c| c.starts_with("sdv-fota install --state-root /var/lib/sdv-fota --package /var/lib/sdv-fota/incoming.sdvf --target vehicle --config-schema 1 --signal-if-version 1 --trial-boots 1")));
+        assert!(system
+            .calls
+            .iter()
+            .any(|c| c == "systemctl restart sdv-fota-launcher.service"));
+    }
+
+    #[test]
+    fn fw_update_reports_rollback_when_version_stays() {
+        let mut system = FakeSystem::default();
+        system.replies = VecDeque::from([
+            (0, String::new()),
+            (0, String::new()),
+            status("1.4.0", Some("1.5.0")),
+            status("1.4.0", None),
+        ]);
+        let mut events = Vec::new();
+        let outcome = install_fw(
+            &mut system,
+            &settings(),
+            true,
+            "http://pc/p.sdvf",
+            "1.5.0",
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::RolledBack);
+        assert_eq!(steps(&events).last(), Some(&Step::RolledBack));
+    }
+
+    #[test]
+    fn install_failure_is_reported_as_rejected() {
+        let mut system = FakeSystem::default();
+        system.replies = VecDeque::from([(1, "sdv-fota: package signature rejected\n".into())]);
+        let mut events = Vec::new();
+        let outcome = install_fw(
+            &mut system,
+            &settings(),
+            true,
+            "http://pc/p.sdvf",
+            "1.5.0",
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::Rejected);
+        match events.last() {
+            Some(CarEvent::Progress {
+                step: Step::Rejected,
+                detail,
+            }) => {
+                assert!(detail.contains("signature rejected"), "{detail}")
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(!system.calls.iter().any(|c| c.starts_with("systemctl")));
+    }
+
+    #[test]
+    fn update_refused_while_not_stationary() {
+        let mut system = FakeSystem::default();
+        let mut events = Vec::new();
+        let outcome = install_fw(
+            &mut system,
+            &settings(),
+            false,
+            "http://pc/p.sdvf",
+            "1.5.0",
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::Rejected);
+        assert!(system.calls.is_empty());
+    }
+
+    fn signed(json: &str) -> String {
+        crate::protocol::to_hex(&sdv_sec::ed25519_sign(&SEED, json.as_bytes()))
+    }
+
+    #[test]
+    fn config_with_bad_signature_is_rejected() {
+        let json = r#"{"schema":1,"steering":{"max_steer_angle_rad":0.3}}"#;
+        let mut system = FakeSystem::default();
+        let mut events = Vec::new();
+        let outcome = apply_config(
+            &mut system,
+            &settings(),
+            true,
+            json,
+            &signed("other"),
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::Rejected);
+        assert!(system.files.is_empty());
+    }
+
+    #[test]
+    fn config_out_of_range_is_rejected() {
+        let json = r#"{"schema":1,"steering":{"max_steer_angle_rad":5.0}}"#;
+        let mut system = FakeSystem::default();
+        let mut events = Vec::new();
+        let outcome = apply_config(
+            &mut system,
+            &settings(),
+            true,
+            json,
+            &signed(json),
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::Rejected);
+        assert!(system.files.is_empty());
+    }
+
+    #[test]
+    fn config_committed_when_healthy() {
+        let json = r#"{"schema":1,"steering":{"max_steer_angle_rad":0.3}}"#;
+        let mut system = FakeSystem::default();
+        system
+            .files
+            .insert("/etc/sdv-picarx/core.json".into(), "old".into());
+        system.health_ok = VecDeque::from([false, true]);
+        let mut events = Vec::new();
+        let outcome = apply_config(
+            &mut system,
+            &settings(),
+            true,
+            json,
+            &signed(json),
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::Committed);
+        assert_eq!(system.files[Path::new("/etc/sdv-picarx/core.json")], json);
+        assert_eq!(
+            system.files[Path::new("/etc/sdv-picarx/core.json.prev")],
+            "old"
+        );
+    }
+
+    #[test]
+    fn config_restored_when_health_fails() {
+        let json = r#"{"schema":1,"steering":{"max_steer_angle_rad":0.3}}"#;
+        let mut system = FakeSystem::default();
+        system
+            .files
+            .insert("/etc/sdv-picarx/core.json".into(), "old".into());
+        let mut events = Vec::new();
+        let outcome = apply_config(
+            &mut system,
+            &settings(),
+            true,
+            json,
+            &signed(json),
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::RolledBack);
+        assert_eq!(system.files[Path::new("/etc/sdv-picarx/core.json")], "old");
+        assert_eq!(
+            system
+                .calls
+                .iter()
+                .filter(|c| c.starts_with("systemctl restart"))
+                .count(),
+            2
+        );
+    }
+}
