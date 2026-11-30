@@ -87,7 +87,8 @@ RESULT: OK
 
 - `sdv-picarx-discover` で、Pi 5 の GPIO（RP1、40 ピンのヘッダー）は `/dev/gpiochip0`（`pinctrl-rp1`、54 本）として見えた
 - ほかに SoC（BCM2712）側の `gpiochip10`（32 本）・`gpiochip11`（17 本）・`gpiochip12`（6 本）・`gpiochip13`（4 本）。電源ボタン、Wi-Fi・Bluetooth、SD、HDMI などで、車には使わない
-- `/dev/gpiochip4` も `/dev` にはあるが、`sdv-picarx-discover` の一覧には出てこない。`gpiochip0` へのシンボリックリンク（古い手順との互換用）だと見ている（未確認。`ls -l /dev/gpiochip4` で確かめる）
+- `/dev/gpiochip4` は `gpiochip0` へのシンボリックリンクだった（`ls -l /dev/gpiochip*` で確認）。`sdv-picarx-discover` の一覧に出てこないのは、そのため
+- どの `gpiochip` も `root:gpio` の `crw-rw----`。`gpio` グループに入っていないと開けない
 - I2C のデバイスは無し（I2C が無効のため。上の 5.）
 
 ### この日に直したこと
