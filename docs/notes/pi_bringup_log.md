@@ -122,3 +122,10 @@ RESULT: OK
 - 入力を止めると、車両アプリは `Cycle { source: Sample { source: Input(StaleInput), .. } }` で止まった。**入力が途絶えたら止まる**ことを、実機で確かめられた
 - I2C・GPIO・周期の遅れのエラーは出なかった
 
+
+## 2026-12-01（続き）: 較正の道具（tools/pi/calib）を初めて使った
+
+- `host.sh` を動かすと `cannot open motor direction GPIO lines: ... Errno(16)` がくり返し出た。段階 2a で動かした `sdv-picarx` が残っていて、モーターの向きの GPIO（23・24）を握っていた（推測。止めたら起動できた）。`host.sh` は、起動してすぐに止まるのが 3 回続いたら、くり返さずに止まるようにした
+- `probe.py` を送るたびに、車両アプリは `StaleInput` で止まり、`host.sh` が起動し直す流れは、想定どおりに動いた
+- ステア: 前輪は少し動いた。振れ幅 5〜10° では動きが小さく、向きは確かめられていない
+- 後輪: 回らなかった。手順書の数字が小さすぎた。強さ ＝ スロットル × `max_forward_power`、デューティ ＝ `minimum_duty` ＋ 強さ ×（`maximum_duty` − `minimum_duty`）なので、0.2 × 0.3 × 0.3 で約 1.8% にしかならなかった。手順書を、`max_forward_power` を 1 にして `minimum_duty` と `maximum_duty` を同じ値にそろえる形に直した
