@@ -4,15 +4,17 @@ use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
+use sdv_twin::control::{Control, ControlKey};
 use sdv_twin::protocol::{Hello, Source};
-use sdv_twin::{sim_source, vehicle_source, Hub, Server};
+use sdv_twin::{sim_source, vehicle_source, ControlSetup, Hub, Server};
 
 const USAGE: &str = "\
-usage: sdv-twin --source sim [--rate-hz N] [--listen ADDR:PORT]
+usage: sdv-twin --source sim [--rate-hz N] [--control-key FILE] [--listen ADDR:PORT]
        sdv-twin --source vehicle --vehicle-socket PATH [--listen ADDR:PORT]
 
-Streams vehicle state to browsers over WebSocket. Read-only: nothing a browser sends is acted on.
+Streams vehicle state to browsers over WebSocket. Read-only unless --control-key is given.
 
   --source sim            run sdv-core's simulation here (no vehicle needed)
   --source vehicle        forward what the vehicle host (sdv-picarx) sends to --vehicle-socket
@@ -20,12 +22,19 @@ Streams vehicle state to browsers over WebSocket. Read-only: nothing a browser s
                           in the sdv-picarx configuration
   --listen ADDR:PORT      where to accept browsers (default 127.0.0.1:8765, this machine only;
                           use 0.0.0.0:8765 to accept PCs on the same network)
-  --rate-hz N             simulation frames per second, 1..100 (default 20)";
+  --rate-hz N             simulation frames per second, 1..100 (default 20)
+  --control-key FILE      let a browser that knows this key drive the simulation (ADR-0006):
+                          64 hex digits, mode 0600, e.g. `openssl rand -hex 32 > FILE`";
 
 #[derive(Debug, PartialEq)]
 enum SourceArg {
-    Sim { rate_hz: u32 },
-    Vehicle { socket: PathBuf },
+    Sim {
+        rate_hz: u32,
+        control_key: Option<PathBuf>,
+    },
+    Vehicle {
+        socket: PathBuf,
+    },
 }
 
 #[derive(Debug)]
@@ -36,13 +45,14 @@ struct Args {
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let mut listen = "127.0.0.1:8765".to_string();
-    let (mut source, mut rate_hz, mut socket) = (None, None, None);
+    let (mut source, mut rate_hz, mut socket, mut control_key) = (None, None, None, None);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag.as_str() {
             "--source" => source = Some(value()?),
             "--listen" => listen = value()?,
             "--vehicle-socket" => socket = Some(PathBuf::from(value()?)),
+            "--control-key" => control_key = Some(PathBuf::from(value()?)),
             "--rate-hz" => {
                 let v = value()?;
                 rate_hz = Some(
@@ -59,8 +69,15 @@ fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
     let source = match (source.as_deref(), socket, rate_hz) {
         (Some("sim"), None, rate_hz) => SourceArg::Sim {
             rate_hz: rate_hz.unwrap_or(20),
+            control_key,
         },
         (Some("sim"), Some(_), _) => return Err("--vehicle-socket is for --source vehicle".into()),
+        (Some("vehicle"), _, _) if control_key.is_some() => {
+            return Err(
+                "--control-key works with --source sim only (driving the vehicle is issue #205)"
+                    .into(),
+            )
+        }
         (Some("vehicle"), Some(socket), None) => SourceArg::Vehicle { socket },
         (Some("vehicle"), None, _) => return Err("--source vehicle needs --vehicle-socket".into()),
         (Some("vehicle"), Some(_), Some(_)) => {
@@ -97,6 +114,24 @@ fn main() -> ExitCode {
         },
         SourceArg::Sim { .. } => None,
     };
+    // Load the control key before listening, so a bad key file fails early.
+    let control = match &args.source {
+        SourceArg::Sim {
+            control_key: Some(path),
+            ..
+        } => match ControlKey::load(path) {
+            Ok(key) => Some(ControlSetup {
+                key,
+                control: Arc::new(Control::new()),
+            }),
+            Err(error) => {
+                eprintln!("sdv-twin: cannot use the control key: {error}");
+                return ExitCode::FAILURE;
+            }
+        },
+        _ => None,
+    };
+    let driving = control.as_ref().map(|setup| setup.control.clone());
     let listener = match TcpListener::bind(&args.listen) {
         Ok(listener) => listener,
         Err(error) => {
@@ -106,10 +141,14 @@ fn main() -> ExitCode {
     };
     let hub = Hub::new();
     let hello = match &args.source {
-        SourceArg::Sim { rate_hz } => Hello::new(Source::Sim, *rate_hz),
+        SourceArg::Sim { rate_hz, .. } => Hello::new(Source::Sim, *rate_hz),
         SourceArg::Vehicle { .. } => Hello::new(Source::Vehicle, vehicle_source::NOMINAL_RATE_HZ),
     };
-    let server = match Server::start(listener, hub.clone(), hello.to_json()) {
+    let started = match control {
+        Some(setup) => Server::start_with_control(listener, hub.clone(), hello.to_json(), setup),
+        None => Server::start(listener, hub.clone(), hello.to_json()),
+    };
+    let server = match started {
         Ok(server) => server,
         Err(error) => {
             eprintln!("sdv-twin: cannot start: {error}");
@@ -118,9 +157,14 @@ fn main() -> ExitCode {
     };
     let addr = server.local_addr();
     match &args.source {
-        SourceArg::Sim { rate_hz } => {
-            println!("sdv-twin: source sim, {rate_hz} frames/s, read-only")
-        }
+        SourceArg::Sim { rate_hz, .. } => println!(
+            "sdv-twin: source sim, {rate_hz} frames/s, {}",
+            if driving.is_some() {
+                "a browser with the control key may drive the simulation"
+            } else {
+                "read-only"
+            }
+        ),
         SourceArg::Vehicle { socket } => println!(
             "sdv-twin: source vehicle (receiving on {}), read-only",
             socket.display()
@@ -144,8 +188,8 @@ fn main() -> ExitCode {
     // Both sources run until the process is stopped (Ctrl+C / systemd).
     let running = AtomicBool::new(false);
     let status = match (&args.source, vehicle_socket) {
-        (SourceArg::Sim { rate_hz }, _) => {
-            sim_source::run(&hub, *rate_hz, &running);
+        (SourceArg::Sim { rate_hz, .. }, _) => {
+            sim_source::run_with_control(&hub, *rate_hz, &running, driving.as_deref());
             ExitCode::SUCCESS
         }
         (SourceArg::Vehicle { .. }, Some(socket)) => {
@@ -177,7 +221,13 @@ mod tests {
         assert!(parse(&[]).is_err());
         let args = parse(&["--source", "sim"]).unwrap();
         assert_eq!(args.listen, "127.0.0.1:8765");
-        assert_eq!(args.source, SourceArg::Sim { rate_hz: 20 });
+        assert_eq!(
+            args.source,
+            SourceArg::Sim {
+                rate_hz: 20,
+                control_key: None
+            }
+        );
         assert!(parse(&["--source", "replay"]).is_err());
     }
 
@@ -206,6 +256,27 @@ mod tests {
     }
 
     #[test]
+    fn control_key_is_for_the_simulation_only() {
+        let args = parse(&["--source", "sim", "--control-key", "/k"]).unwrap();
+        assert_eq!(
+            args.source,
+            SourceArg::Sim {
+                rate_hz: 20,
+                control_key: Some(PathBuf::from("/k"))
+            }
+        );
+        let vehicle = [
+            "--source",
+            "vehicle",
+            "--vehicle-socket",
+            "/s",
+            "--control-key",
+            "/k",
+        ];
+        assert!(parse(&vehicle).unwrap_err().contains("#205"));
+    }
+
+    #[test]
     fn rate_is_bounded() {
         assert!(parse(&["--source", "sim", "--rate-hz", "0"]).is_err());
         assert!(parse(&["--source", "sim", "--rate-hz", "101"]).is_err());
@@ -213,7 +284,10 @@ mod tests {
             parse(&["--source", "sim", "--rate-hz", "50"])
                 .unwrap()
                 .source,
-            SourceArg::Sim { rate_hz: 50 }
+            SourceArg::Sim {
+                rate_hz: 50,
+                control_key: None
+            }
         );
     }
 }

@@ -68,7 +68,7 @@
       }
       hello = m;
       const SOURCES = { sim: "Pi の上のシミュレーション", vehicle: "車両アプリ（実機に出した指令）" };
-      info.textContent = `出どころ: ${SOURCES[m.source] ?? m.source}、${m.software}、${m.rate_hz} 回/秒、読み取り専用`;
+      info.textContent = `出どころ: ${SOURCES[m.source] ?? m.source}、${m.software}、${m.rate_hz} 回/秒、${m.read_only === false ? "鍵を知っている画面は操作できる（この画面の操作は段階 B-2）" : "読み取り専用"}`;
       setStatus("接続済み（受信待ち）", "ok");
       return;
     }

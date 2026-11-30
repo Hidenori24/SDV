@@ -1,6 +1,6 @@
 # sdv-twin
 
-Pi の状態を、同じ Wi-Fi にある PC のブラウザへリアルタイムで送る**読み取り専用の中継**です。シミュレーションと実機のデジタルツイン（[#192](https://github.com/Hidenori24/SDV/issues/192)）の段階 A（[#193](https://github.com/Hidenori24/SDV/issues/193)）にあたります。
+Pi の状態を、同じ Wi-Fi にある PC のブラウザへリアルタイムで送る中継です。シミュレーションと実機のデジタルツイン（[#192](https://github.com/Hidenori24/SDV/issues/192)）の段階 A（[#193](https://github.com/Hidenori24/SDV/issues/193)。見る）と、段階 B-1（[#203](https://github.com/Hidenori24/SDV/issues/203)。**鍵を知っている PC が、Pi のシミュレーションを操作する**。設計は [ADR-0006](../../docs/adr/ADR-0006-twin-remote-drive.md)）にあたります。
 
 ```
 PC のブラウザ（web/ をローカルで配信: http://localhost:8080/）
@@ -11,7 +11,7 @@ Pi: sdv-twin（この crate）── 状態の出どころ: --source sim（Pi �
 ```
 
 - **Pi は状態を送るだけ**です。HTML は持たず、描画もしません
-- **読み取り専用**: ブラウザから届いたメッセージでは何も変わりません（無視します）
+- **既定は読み取り専用**: ブラウザから届いたメッセージでは何も変わりません（無視します）。`--control-key` を付けて起動したときだけ、鍵を知っているブラウザが操作できます（下の「PC から操作する」）
 - 制御のプロセスとは別のプロセスです（制御のプロセスにネットワークを持ち込まない）。遅い PC や止まった PC があっても、状態の出どころを待たせません（それぞれの PC には、まだ送っていない最新の状態だけを送ります。間は飛ばします）
 - 状態の出どころは 2 つです
   - `--source sim`: `sdv-core` のシミュレーションを Pi の上で実時間で回す（内蔵のデモシナリオを 10 秒ごとに繰り返す）。**車体がなくても、Pi → PC の経路を試せます**
@@ -50,6 +50,21 @@ sdv-picarx（制御。ネットワークなし）──Unix datagram（ローカ
 - 前に残ったソケットは置き換えます。ソケット以外のファイルがそのパスにあれば、起動しません（上書きしない）
 - 形式の版が違うもの・壊れたもの・大きすぎるもの（2048 バイト超）は捨てます。版の違いは 1 回だけ警告します（`sdv-twin` と `sdv-picarx` を同じコミットにそろえる）
 - `t` は車両アプリが動き始めてからの周期の数を秒にしたもの、`tick` はその周期の数です。速度や位置は、入力ピア（センサー・推定器）が送ってきた値そのままです（[#161](https://github.com/Hidenori24/SDV/issues/161)。推定器はまだない）
+
+### PC から操作する（`--control-key`、段階 B-1）
+鍵を知っている PC 1 台が、**Pi の上のシミュレーション**を操作できます（実機のモーターには届きません。実機は B-3、[#205](https://github.com/Hidenori24/SDV/issues/205)）。
+
+```sh
+mkdir -p ~/.config/sdv-twin && chmod 700 ~/.config/sdv-twin
+openssl rand -hex 32 > ~/.config/sdv-twin/control.key && chmod 600 ~/.config/sdv-twin/control.key
+./target/release/sdv-twin --source sim --control-key ~/.config/sdv-twin/control.key --listen 0.0.0.0:8765
+```
+- 鍵は 32 バイト（16 進 64 文字）。**ファイルはモード 0600 で、自分の持ち物でないと起動しません**（グループ・他人が読めるなら拒否）。PC の画面には、その 16 進を貼ります（画面は段階 B-2、[#204](https://github.com/Hidenori24/SDV/issues/204)）
+- PC が送れるのは**ドライバー入力（throttle・brake・steer）と E-Stop の要求だけ**です。Pi のシミュレーションでは、ふだんの入力と同じように Safety・Watchdog・フェイルセーフを通ります。範囲外の値は拒否します
+- **操作できるのは 1 台だけ**です。操作を取る（`claim`）と、Pi のシミュレーションがリセットされ（PC と同じ初期状態から始めるため）、内蔵のデモシナリオは止まります
+- **送り続けている間だけ有効**（デッドマン）: 最後に受け入れた操作から **200 ms** 何も来なければ、操作は空き、Pi のシミュレーションは E-Stop を要求して止まります。離した（`release`）・接続が切れたときも同じです。一度操作されたあとは、デモシナリオには戻りません（止まったまま）
+- 鍵が違うメッセージは捨てます。**続けて 10 回合わなければ、接続を切ります**（close 1008）
+- 鍵を替えるときは、ファイルを作り直して `sdv-twin` を起動し直します
 
 ### PC で
 ブラウザの画面（`web/`）を **PC の上で http で配信**して開きます。GitHub Pages など **https のページからは、家の Pi（暗号化なしの `ws://`）にはつながりません**（ブラウザが混在コンテンツとして止めます）。画面にもその旨が出ます。
@@ -106,11 +121,36 @@ WebSocket のテキストメッセージで、中身は JSON です。接続す�
 
 単位と符号は `sdv-core` と同じです。**項目を足すのは版の変更ではありません**（画面は知らない項目を無視します）。項目の名前・意味・単位を変える、または消すときは `proto` を上げます。
 
-## しないこと（段階 A の範囲）
-- **画面から Pi への操作**（段階 B）。操作を受け付ける前に、認証（`sdv-sec` の MAC）、通信が切れたら止まること、最終の安全判断は Pi 側、を決めます
-- **認証・暗号化**: 読み取り専用なので、家の Wi-Fi で暗号化なしから始めています。`--listen 0.0.0.0` にすると、**同じネットワークの誰でも（その上で開いた任意のウェブページからも）状態を読めます**。信頼できないネットワークでは `0.0.0.0` にしないでください
+## 操作の形式（段階 B-1。v1 への追加なので `proto` は 1 のまま）
+`--control-key` を付けたときだけです。設計の理由は [ADR-0006](../../docs/adr/ADR-0006-twin-remote-drive.md)。
+
+Pi → PC:
+```json
+{"type":"hello", ..., "read_only":false, "control":{"nonce":"<16 バイトの 16 進。接続ごとに違う>","deadman_ms":200}}
+{"type":"control_status","holder":"none"}                       // 接続直後と、変わったとき（you / other / none）
+{"type":"control_status","holder":"you","reason":"claimed"}     // claim・release への返事（reason: claimed / busy / released）
+{"type":"control_error","reason":"bad_tag"}                      // 受け付けなかった（bad_tag / stale / invalid）
+{"type":"state", ..., "control":{"seq":123}}                     // 操作中だけ: その状態を作った操作の seq
+```
+
+PC → Pi:
+```json
+{"type":"claim","seq":1,"tag":"<8 バイトの 16 進>"}
+{"type":"drive","seq":2,"throttle":0.3,"brake":0.0,"steer":-0.1,"estop":false,"tag":"..."}
+{"type":"release","seq":57,"tag":"..."}
+```
+
+- `session_key = HMAC-SHA256(鍵, "sdv-twin/1 control" || nonce)`
+- `tag = sdv-sec の frame_mac(session_key, data_id, seq, payload)` = `HMAC-SHA256(session_key, data_id (u16 BE) || seq (u32 BE) || payload)` の先頭 8 バイト
+- `data_id`: `claim` 0x5401、`drive` 0x5402、`release` 0x5403。`payload`: `drive` は throttle・brake・steer（f32 BE）と estop（u8）の 13 バイト、ほかは空
+- `seq` は接続ごとに 1 から増やす（3 種類で共通の 1 本）。Pi は、前に受け入れた値より大きいものだけ受け入れる。**MAC を確かめてから**数を進める
+- 既知の値（テストベクタ）: [`tests/vectors/control_mac.json`](tests/vectors/control_mac.json)（Python の `hmac` で作成。Rust のテストが同じ値になることを確かめる。画面の WebCrypto も同じ値で確かめる）
+
+## しないこと
+- **実機のモーターを画面から動かす**（段階 B-3、[#205](https://github.com/Hidenori24/SDV/issues/205)。ADR-0006 の「決めてほしいこと」に答えをもらってから）。`--source vehicle` と `--control-key` は一緒に使えません
+- **暗号化**: 中身は見えます（家の Wi-Fi が前提）。守るのは、操作のなりすまし・改ざん・再送です。`--listen 0.0.0.0` にすると、**同じネットワークの誰でも（その上で開いた任意のウェブページからも）状態を読めます**。信頼できないネットワークでは `0.0.0.0` にしないでください
 - systemd のユニット（`sdv-twin` を常駐させる、`sdv-picarx` とのグループの設定）。手で起動する形から始める
-- 実機とシミュレーションのずれの計算（段階 B）
+- 画面からの操作と、実機とシミュレーションのずれの表示（段階 B-2、[#204](https://github.com/Hidenori24/SDV/issues/204)）
 
 ## テスト
 ```sh
@@ -119,4 +159,5 @@ cargo test
 - `tests/relay.rs`: 接続すると `hello` → シミュレーションの状態が届き、時刻と速度が進む / ブラウザからのメッセージで何も変わらず接続も切れない / 読まない PC がいても送り手と他の PC は止まらない / 接続数の上限 / 終了時に閉じる
 - `tests/vehicle.rs`: 車両アプリの形式のデータグラムが、ブラウザに届く（指令・状態・Safety・書き込みの成否）/ 壊れたもの・版の違うもの・大きすぎるものは捨てて数える / 前のソケットは置き換え、ほかのファイルは上書きしない（モード 0660）
 - 送る側（`sdv-picarx` の `telemetry`）: 実際に出した指令を 5 周期ごとに送る / 受け手がいなくても、読まない受け手でも、制御の周期を待たせない
+- `tests/control.rs`: Python で作った既知の値と MAC が一致する / 鍵を知っているクライアントが操作すると Pi のシミュレーションがその入力で動き、claim でリセットされ、release で E-Stop / 操作は 1 台だけで、持っている接続が切れればすぐ空く / 送るのをやめると 200 ms で空いて止まる / 違う鍵は拒否、10 回で切断 / 同じ・古い seq、別の接続で録ったものは拒否 / 範囲外は拒否 / 鍵ファイルはモード 0600 で 64 桁だけ
 - 画面の欄は `e2e/` のブラウザのテストが、このバイナリを起動して確かめます（接続 → 状態の表示と更新 → 切断）

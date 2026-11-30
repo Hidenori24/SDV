@@ -6,8 +6,10 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sdv_core::rte::DriverInput;
 use sdv_core::sim::Sim;
 
+use crate::control::{Control, Input};
 use crate::protocol::StateFrame;
 use crate::Hub;
 
@@ -28,18 +30,54 @@ fn new_sim() -> Sim {
 
 /// Run the demo scenario in a loop in real time and publish frames to `hub` until `stop` is set.
 pub fn run(hub: &Hub, rate_hz: u32, stop: &AtomicBool) {
+    run_with_control(hub, rate_hz, stop, None);
+}
+
+/// Like [`run`], but a browser holding control (ADR-0006) drives the simulation:
+/// - until the first claim, the demo scenario loops as in [`run`];
+/// - every claim resets the simulation, so the browser's and this one start from the same state;
+/// - while the holder's latest request is fresh, it is the driver input (and E-stop request);
+/// - otherwise (released, disconnected, deadman) the input is zero and E-stop is requested.
+pub fn run_with_control(hub: &Hub, rate_hz: u32, stop: &AtomicBool, control: Option<&Control>) {
     let every = publish_every(rate_hz);
     let mut sim = new_sim();
-    let (mut tick, mut seq) = (0u64, 0u64);
+    let (mut tick, mut seq, mut epoch) = (0u64, 0u64, 0u64);
     let start = Instant::now();
     while !stop.load(Ordering::SeqCst) {
+        let (input, claim_epoch) =
+            control.map_or((Input::Unclaimed, 0), |c| c.input(Instant::now()));
+        if claim_epoch != epoch {
+            epoch = claim_epoch;
+            sim = Sim::new(); // driven from now on: no scenario
+        }
+        let used = match input {
+            Input::Unclaimed => None,
+            Input::Active { command, seq } => {
+                *sim.input_mut() = DriverInput {
+                    throttle: command.throttle,
+                    brake: command.brake,
+                    steer: command.steer,
+                };
+                sim.set_estop_request(command.estop);
+                Some(seq)
+            }
+            Input::Stop => {
+                *sim.input_mut() = DriverInput::default();
+                sim.set_estop_request(true);
+                None
+            }
+        };
         let row = sim.step_10ms();
         tick += 1;
         if tick % every == 0 {
             seq += 1;
-            hub.publish(StateFrame::from_row(seq, tick, &row).to_json());
+            hub.publish(
+                StateFrame::from_row(seq, tick, &row)
+                    .with_control_seq(used)
+                    .to_json(),
+            );
         }
-        if row.state.t >= LOOP_AFTER_S {
+        if input == Input::Unclaimed && row.state.t >= LOOP_AFTER_S {
             sim = new_sim();
         }
         // Absolute schedule: a late cycle does not shift the following ones.
@@ -50,13 +88,14 @@ pub fn run(hub: &Hub, rate_hz: u32, stop: &AtomicBool) {
     }
 }
 
-/// Start [`run`] on its own thread.
+/// Start [`run_with_control`] on its own thread.
 pub fn spawn(
     hub: Arc<Hub>,
     rate_hz: u32,
     stop: Arc<AtomicBool>,
+    control: Option<Arc<Control>>,
 ) -> std::io::Result<thread::JoinHandle<()>> {
     thread::Builder::new()
         .name("sdv-twin-sim".into())
-        .spawn(move || run(&hub, rate_hz, &stop))
+        .spawn(move || run_with_control(&hub, rate_hz, &stop, control.as_deref()))
 }
