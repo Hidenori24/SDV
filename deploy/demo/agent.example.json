@@ -1,0 +1,15 @@
+{
+  "server_ws": "ws://192.168.0.10:8090/",
+  "mac_key_file": "/etc/sdv-demo/mac.key",
+  "input_socket": "/run/sdv-picarx/input.sock",
+  "fota_program": "/usr/bin/sdv-fota",
+  "fota_state_root": "/var/lib/sdv-fota",
+  "launcher_service": "sdv-fota-launcher.service",
+  "health_program": "/usr/bin/sdv-picarx-health",
+  "health_socket": "/run/sdv-picarx/health.sock",
+  "core_config": "/etc/sdv-picarx/core.json",
+  "config_public_key_hex": "<sdv-demo-server が表示する Config の公開鍵（64 桁の hex）>",
+  "max_speed_mps": 0.5,
+  "config_schema": 1,
+  "signal_if_version": 1
+}
