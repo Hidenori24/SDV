@@ -70,7 +70,8 @@ users:
 
 # Raspberry Pi OS 独自の設定。I2C を有効にする（raspi-config の I2C と同じ）
 rpi:
-  i2c: true
+  interfaces:
+    i2c: true
 
 # SSH を有効にする
 enable_ssh: true
@@ -80,7 +81,8 @@ ssh_pwauth: true
 - **1 行目の `#cloud-config` は消さないでください。** これが無いと、cloud-init は設定を読みません
 - YAML なので、**字下げ（スペースの数）が意味を持ちます**。上の例の字下げのまま書きます。タブは使いません
 - **`gpio` と `i2c` を忘れない**: Raspberry Pi OS では、GPIO と I2C のデバイスはこのグループに開いています。入っていないと、確認スクリプトや車両アプリがデバイスを開けません
-- `rpi:` の `i2c: true` で I2C を有効にしておくと、pi_bringup.md の `raspi-config` の手順が要らなくなります
+- `rpi:` の `interfaces:` の下の `i2c: true` で I2C を有効にしておくと、pi_bringup.md の `raspi-config` の手順が要らなくなります。**`interfaces:` を挟まずに `rpi:` の直下へ `i2c: true` と書くと、効きませんでした**（2026-12-01 の実機。Raspberry Pi の公式ブログの例はこの形でしたが、cloud-init の `cc_raspberry_pi` の資料は `interfaces:` を挟む形です）。`interfaces:` を挟む形は、実機ではまだ確かめていません。効かなかったときは 5. のとおり `raspi-config` で有効にします
+- `bootfs` に最初からある `user-data` の説明文に「ubuntu」と書かれていますが、Raspberry Pi OS のひな形そのものです（Ubuntu を書いたわけではありません）
 - パスワードは SD の FAT 領域に平文で残ります。気になるなら、起動して SSH で入ったあとに `passwd` で変えてください
 
 4. **有線 LAN でつなぐなら、`network-config` は変えなくて大丈夫です**
@@ -102,6 +104,7 @@ network:
 
 - `regulatory-domain` は使う国のコードにします（日本は `JP`）
 - Wi-Fi のパスワードも FAT 領域に平文で残ります
+- **この設定が効かず、Wi-Fi につながらないことがありました**（2026-12-01 の実機。原因は調査中）。その場合は、モニターとキーボードをつないで、下の「うまくいかないとき」の Wi-Fi の行のとおりにつなぎます
 
 6. ファイルアプリで取り外し（アンマウント）をしてから、リーダーを抜きます
 
@@ -145,6 +148,8 @@ ls -l /dev/i2c-* /dev/gpiochip*
 | SSH がつながらない（connection refused） | `user-data` の `enable_ssh: true` と、1 行目の `#cloud-config`、字下げを確かめる。直したら SD を書き直して最初からやる（設定は初回の起動でしか読まれない） |
 | SSH で `Permission denied` | ユーザー名とパスワード、`lock_passwd: false` と `ssh_pwauth: true` を確かめる |
 | `sdv-pi.local` で入れない | ルーターで IP アドレスを調べて、IP で入る |
+| Wi-Fi の機器一覧（ルーター・テザリング）に Pi が出てこない | モニターとキーボードをつないでログインし、`nmcli con show` を見る。Wi-Fi の行が無ければ、`network-config` が反映されていない。`sudo nmcli dev wifi connect "<SSID>" password "<パスワード>"` でつなぐ（設定は Pi に保存され、次からは自動でつながる）。ログイン画面の `My IP address is 127.0.1.1` も、ネットワークにつながっていない印 |
+| 起動時に `Completed socket interaction for boot stage …` がログイン画面に重なる | cloud-init の起動メッセージ。Enter を押せばログインできる |
 
 ## スマホで書けないとき（ネットワークインストール）
 

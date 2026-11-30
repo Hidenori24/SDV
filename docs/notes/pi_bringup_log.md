@@ -1,0 +1,80 @@
+# 実機の作業ログ（Raspberry Pi 5 / PiCar-X）
+
+実機で試したこと、起きたこと、分かったことを日付ごとに残します。手順そのものは [pi_bringup.md](pi_bringup.md) と [pi_bringup_phone.md](pi_bringup_phone.md) にあり、ここで見つかったことは、そちらにも反映します。
+
+- 事実と推測を分けます。推測には「推測」、確かめていないことには「未確認」と書きます
+- ユーザー名・パスワード・Wi-Fi の名前は伏せます
+
+## 2026-12-01: 初回の起動と、確認スクリプトの初回実行
+
+### 構成
+
+| 項目 | 内容 |
+|---|---|
+| 本体 | Raspberry Pi 5 Model B Rev 1.0（メモリ 8 GB） |
+| 車体 | PiCar-X（Robot HAT V4）。組み立て済み。Pi は HAT の電池から給電 |
+| OS | Raspberry Pi OS Lite (64-bit)、Debian 13 (trixie)、カーネル 6.18.50+rpt-rpi-2712、glibc 2.41 |
+| SD への書き込み | スマホ（EtchDroid）。初回の設定は `bootfs` の `user-data` / `network-config`（cloud-init）を手で書いた |
+| ネットワーク | スマホのテザリング（2.4 GHz） |
+| Rust | 1.100.1（rustup の stable） |
+| リポジトリ | `2ac87ed` |
+
+### 経過
+
+1. **起動**: ホスト名とユーザーは `user-data` のとおりに作られた（`user-data` は読まれている）
+2. **Wi-Fi につながらない**: テザリングの機器一覧に Pi が出てこない。モニターをつなぐと、ログイン画面の IP アドレスは `127.0.1.1` だけ
+   - `nmcli con show` に Wi-Fi の接続が無く、有線の `Wired connection 1` だけ。**`network-config` の Wi-Fi の設定が反映されていない**
+   - `rfkill list` は Wi-Fi・Bluetooth とも `Soft blocked: no`（止められてはいない）
+   - `network-config` の中身は、テザリングの名前・パスワードと一致していた。字下げも正しかった
+   - `sudo nmcli dev wifi connect <SSID> password <パスワード>` で、すぐにつながった
+   - **反映されなかった原因は未解明**（`cloud-init status --long` と `/var/log/cloud-init.log` をまだ見ていない）
+3. **SSH**: Mac から `ssh <ユーザー>@sdv-pi.local` で入れた（`.local` の名前で引けた）
+4. **道具を入れる**: `apt install git build-essential curl tmux`、rustup で Rust を入れ、`git clone`
+5. **I2C が有効になっていない**: `user-data` に `rpi:` → `i2c: true`（`interfaces:` を挟まない形）と書いたが、`/dev/i2c-*` が無い。cloud-init の資料の例は `rpi:` → `interfaces:` → `i2c: true` の形（推測: 書き方の違いで無視された）
+6. **確認スクリプト**（`tools/pi/bringup_check.sh`）: 全体で 74 秒。結果は下の表
+
+```
+== summary  (Raspberry Pi 5 Model B Rev 1.0, Debian GNU/Linux 13 (trixie), 2ac87ed)
+  PASS     0s  64-bit aarch64 system
+  INFO     0s  glibc 2.41: the prebuilt CI binaries (sdv-aarch64-binaries) can run here
+  PASS    16s  build sdv-fota
+  PASS    16s  build sdv-picarx
+  PASS     4s  test sdv-sec
+  PASS    14s  test sdv-core
+  FAIL     6s  test sdv-fota
+  FAIL    15s  test sdv-picarx
+  PASS     3s  FOTA dry run
+  PASS     0s  sdv-picarx-discover
+```
+
+### 分かったこと
+
+**テストの失敗は、どちらも「グループから書き込めるフォルダ」を安全チェックが拒否したもの**（推測。根拠は下。umask を直して再実行して確かめる）
+
+| crate | 落ちたテスト | エラー |
+|---|---|---|
+| sdv-fota | `tests/linux_backend.rs` の 54 本中 38 本 | すべて `UnsafeStatePath` |
+| sdv-picarx | `tests/ecu_process_coordinator.rs` の 26 本中 3 本 | すべて `UnsafeWorkerExecutable("…/target/debug/sdv-picarx-ecu-worker")` |
+
+- 落ちた sdv-picarx の 3 本は、このファイルで `spawn_workers`（`target/debug` のワーカーを起動する）を使う 3 本と、ちょうど一致する
+- `UnsafeWorkerExecutable` は、ワーカーの実行ファイルから `/` までのフォルダのどれかが、グループかほかの人から書き込めるときに返る（root 所有で sticky の `/tmp` などは例外）。`UnsafeStatePath` も、状態のフォルダやファイルが書き込める権限を持つときに返る
+- Debian 13（trixie）は pam_umask の `usergroups` を有効にしていて、ユーザー名と主グループ名が同じユーザーがログインすると umask が `0002` になる（Debian の [Bug#1111714](https://bugs.debian.org/1111714)。リリースノートに載っていないという報告）。今回のユーザーもユーザー名と主グループ名が同じ
+- CI（GitHub Actions）はログインしたシェルではないので umask は `0022`。x86-64 の Linux で通ったときも同じ。**実機で初めて出る理由が説明できる**
+- FOTA のドライランは通った。ドライランのスクリプトは自分で `umask 077` にしているので、上の説明と合う
+
+**デバイス**
+
+- `sdv-picarx-discover` で、Pi 5 の GPIO（RP1）は `/dev/gpiochip0`（`pinctrl-rp1`、54 本）として見えた。`/dev/gpiochip4` も存在する
+- I2C のデバイスは無し（I2C が無効のため。上の 5.）
+
+### この日に直したこと
+
+- `tools/pi/bringup_check.sh`: 自分では `umask 022` で動く。リポジトリとその上のフォルダに、グループかほかの人から書き込めるものがあれば、`directory permissions` を FAIL にして、直し方を表示する
+- pi_bringup.md: `git clone` の前に `umask 022` を打つ手順と、うまくいかないときの行を足した
+- pi_bringup_phone.md: `rpi:` の書き方を `interfaces:` を挟む形に直した。Wi-Fi が反映されないときの直し方を足した
+
+### 次にやること
+
+- `umask 022` と `chmod -R go-w <リポジトリ>` のあとで、確認スクリプトをもう一度動かして、上の推測を確かめる
+- `sudo raspi-config nonint do_i2c 0` で I2C を有効にして再起動し、`sdv-picarx-discover` で Robot HAT が I2C で見えるかを見る
+- `network-config` が反映されなかった原因を、`cloud-init status --long` と `/var/log/cloud-init.log` で調べる

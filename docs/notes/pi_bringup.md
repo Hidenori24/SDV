@@ -49,9 +49,13 @@ sudo apt update && sudo apt full-upgrade -y
 sudo apt install -y git build-essential curl
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh     # Rust（既定のまま Enter）
 . "$HOME/.cargo/env"
+umask 022                                                          # 下の注を参照
 git clone https://github.com/Hidenori24/SDV.git
 cd SDV
 ```
+
+- **`umask 022` を `git clone` の前に打ちます。** Debian 13（Trixie）では、ユーザー名と主グループ名が同じユーザー（cloud-init や Imager で作った普通のユーザー）がログインすると、umask が `0002` になり、作ったフォルダがグループから書き込めるようになります。FOTA と ECU のプロセス分離は、グループから書き込めるフォルダにある実行ファイルや状態を、改ざんの危険があるとして拒否するので、そのままだとテストが大量に落ちます（2026-12-01 の実機で、この原因と見られる失敗が出ました。[作業ログ](pi_bringup_log.md)）。毎回打つのが面倒なら、`~/.bashrc` の最後に `umask 022` を足します
+- 確認スクリプトは自分では `umask 022` で動きますが、**すでにグループから書き込めるフォルダ**は直せないので、`directory permissions` が FAIL になり、直し方（`chmod -R go-w <リポジトリ>`）を表示します
 
 ### 3. 確認スクリプトを実行する
 
@@ -95,6 +99,8 @@ RESULT: OK
 | `64-bit aarch64 system` が FAIL | 32-bit の OS が入っています。64-bit の OS を書き込み直してください |
 | `toolchain` が FAIL | `cargo` か C コンパイラがありません。上の「道具を入れる」をやり直してください（`. "$HOME/.cargo/env"` を忘れていないか） |
 | ビルドの途中で止まる・Pi が固まる | メモリ不足の可能性があります（メモリの少ない機種）。`CARGO_BUILD_JOBS=2 tools/pi/bringup_check.sh` で並列数を減らしてください |
+| `directory permissions` が FAIL | グループから書き込めるフォルダがあります（Trixie の umask `0002` で `git clone` したときなど）。表示されたとおり `chmod -R go-w <リポジトリ>` を実行して、もう一度動かします |
+| テストが `UnsafeStatePath` / `UnsafeWorkerExecutable` で落ちる | 上と同じ原因です。`umask` が `0002` なら、`umask 022` と `chmod -R go-w <リポジトリ>` をしてから、もう一度動かします |
 | `test sdv-picarx` が FAIL | 期限に間に合わなかった可能性があります（実機でしか分からない情報です）。もう一度実行して、毎回同じテストが落ちるかを教えてください |
 | `i2c devices: (none ...)` | I2C が無効です。車体をつなぐ前に `sudo raspi-config nonint do_i2c 0`（または `sudo raspi-config` → Interface Options → I2C）で有効にします。段階 0 では不要です |
 
