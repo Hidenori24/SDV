@@ -126,6 +126,36 @@ GitHub Actions の `aarch64` ジョブは、ビルド済みのバイナリ（成
 - **フォーマットは中身を消します。** `lsblk` で対象のデバイスを必ず確かめてから行います。手順は [fota-pi5-operations.md](../design/fota-pi5-operations.md) の「Allocate the SDV data volume」以降です
 - 署名鍵（seed）は Pi に置きません。パッケージの署名は別のパソコンで行い、Pi には公開鍵だけを置きます
 
+### 段階 2a: 出力ゼロで、車両アプリを実機で通しで動かす（較正の前）
+較正の前に、出力が無効の設定（`pi5.disabled.example.json`）のまま、車両アプリ（`sdv-picarx`）を実機で動かします。I2C で Robot HAT に PWM 0 を書き、GPIO の方向の線を取り、10 ms の周期を回し、ヘルスチェックが ready になるところまでを確かめます。
+
+- 駆動の出力は 0 です（`max_forward_power` と `maximum_duty` が 0）。**ただし、ステアのサーボは中立の位置へ動くことがあります**（未確認）。念のため、タイヤを浮かせて始めます
+- 車両の状態を送るプロセス（[#161](https://github.com/Hidenori24/SDV/issues/161)）はまだ無いので、代わりに `tools/pi/hold_input.py` を使います。E-Stop をかけたまま、「止まっている」という状態を 20 ms ごとに送るだけのものです。**状態は測っていません。** 駆動できる設定では使わないでください
+
+```sh
+umask 022                                    # 新しくログインするたびに必要（~/.bashrc に書いておくと楽）
+sudo apt install -y i2c-tools
+i2cdetect -y 1                               # 14 が出れば Robot HAT（設定の robot_hat_address の 20 = 0x14）
+
+cd ~/SDV
+cp rust/sdv-picarx/config/pi5.disabled.example.json ~/picarx.json
+sed -i 's|/dev/gpiochipN|/dev/gpiochip0|' ~/picarx.json   # Pi 5 の RP1。sdv-picarx-discover で確かめた値
+```
+
+tmux で 3 つの窓を使います（`Ctrl+b` → `c` で新しい窓、`Ctrl+b` → 番号で切り替え）。
+
+```sh
+# 窓 1: 車両アプリ。最初の入力が届くまで待つ
+rust/sdv-picarx/target/debug/sdv-picarx --config ~/picarx.json
+# 窓 2: 入力（止まっている状態を送り続ける）
+python3 tools/pi/hold_input.py
+# 窓 3: ヘルスチェック。ready と出れば成功
+rust/sdv-picarx/target/debug/sdv-picarx-health --socket /tmp/sdv-picarx-health.sock
+```
+
+- 終わるときは、窓 2 を `Ctrl+C` で止めます。入力が古くなるので、車両アプリはモーターを止める指令を出します。そのあと窓 1 を `Ctrl+C` で止めます
+- 窓 2 を止めたあとで、窓 1 に入力が古いというエラーが出ることを見ておくと、フェイルセーフの確認にもなります
+
 ### 段階 2: 車体をつなぐ（ここから先は車が動く）
 - 最初は**タイヤを浮かせる**。すぐ電源を切れるようにしておく
 - `sdv-picarx-discover` で I2C のデバイスと GPIO のチップ名・ライン番号を確かめ、設定ファイル（`rust/sdv-picarx/config/pi5.disabled.example.json` が出発点。出力が無効の設定）に書く
