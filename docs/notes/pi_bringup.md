@@ -182,6 +182,6 @@ rust/sdv-picarx/target/debug/sdv-picarx-health --socket /tmp/sdv-picarx-health.s
 ### 段階 2: 車体をつなぐ（ここから先は車が動く）
 - 最初は**タイヤを浮かせる**。すぐ電源を切れるようにしておく
 - `sdv-picarx-discover` で I2C のデバイスと GPIO のチップ名・ライン番号を確かめ、設定ファイル（`rust/sdv-picarx/config/pi5.disabled.example.json` が出発点。出力が無効の設定）に書く
-- モーターの極性、PWM の最小・最大、ステアの中立と左右の端を測って較正する（[#160](https://github.com/Hidenori24/SDV/issues/160)）
+- モーターの極性、PWM の最小・最大、ステアの中立と左右の端を測って較正する（[#160](https://github.com/Hidenori24/SDV/issues/160)）。手順と道具は [tools/pi/calib/README.md](../../tools/pi/calib/README.md)
 - 車両の状態（速度など）を供給する入力ピアが必要です（[#161](https://github.com/Hidenori24/SDV/issues/161)。まだありません）
 - **Pi が止まったとき、Robot HAT が最後の PWM を出し続ける**可能性があります。ソフトのフェイルセーフだけに頼らず、電源を切れる手段を用意します
