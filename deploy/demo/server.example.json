@@ -1,0 +1,15 @@
+{
+  "web_dir": "web",
+  "images_dir": "demo-images",
+  "packages_dir": "demo-packages",
+  "sign_program": "rust/sdv-fota/target/release/sdv-fota-sign",
+  "seed_file": "demo-keys/seed.hex",
+  "key_id": "demo",
+  "mac_key_file": "demo-keys/mac.key",
+  "listen_http": "0.0.0.0:8080",
+  "listen_ws": "0.0.0.0:8090",
+  "public_base_url": "http://192.168.0.10:8080",
+  "config_schema": 1,
+  "signal_if_version": 1,
+  "trial_ms": 5000
+}

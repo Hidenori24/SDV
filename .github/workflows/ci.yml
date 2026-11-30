@@ -62,7 +62,7 @@ jobs:
       - name: cargo test (state relay to the browser, digital twin stage A)
         run: cargo test --manifest-path ../sdv-twin/Cargo.toml
       - name: cargo test (live FOTA demo server and car agent)
-        run: cargo test --manifest-path ../sdv-demo/Cargo.toml
+        run: cargo test --manifest-path ../sdv-demo/Cargo.toml --features server
       - name: cargo test (host-only FOTA signing tools)
         run: cargo test --manifest-path ../sdv-fota/Cargo.toml --features host-signing
       - name: cargo check (allocator-free FOTA core)
