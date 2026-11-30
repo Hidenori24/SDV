@@ -11,6 +11,7 @@
 
 pub mod protocol;
 pub mod sim_source;
+pub mod vehicle_source;
 
 use std::io;
 use std::net::{SocketAddr, TcpListener, TcpStream};

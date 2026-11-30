@@ -12,6 +12,8 @@ pub mod output_hold;
 pub mod pwm;
 pub mod robothat;
 #[cfg(target_os = "linux")]
+pub mod telemetry;
+#[cfg(target_os = "linux")]
 pub mod virtual_ecu_worker;
 
 use sdv_core::platform::{PlatformInputs, VehiclePlatform};

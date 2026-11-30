@@ -46,6 +46,13 @@
     const safety = SAFETY[f.safety.system_state] ?? f.safety.system_state;
     el("tw_safety").textContent = f.safety.estop ? `${safety}・E-STOP 要求あり` : safety;
     el("tw_safety").dataset.state = f.safety.system_state;
+    // 車両アプリ（--source vehicle）から来たときだけ: 出力を書けたか、入力側の E-STOP 要求
+    const host = el("tw_host");
+    host.parentElement.hidden = !f.host;
+    if (f.host) {
+      host.textContent = (f.host.apply_ok ? "出力 OK" : "出力の書き込み失敗") + (f.host.estop_input ? "・入力の E-STOP 要求あり" : "");
+      host.className = f.host.apply_ok ? "" : "bad";
+    }
   }
 
   function onMessage(ev) {
@@ -60,7 +67,8 @@
         return;
       }
       hello = m;
-      info.textContent = `出どころ: ${m.source === "sim" ? "Pi の上のシミュレーション" : m.source}、${m.software}、${m.rate_hz} 回/秒、読み取り専用`;
+      const SOURCES = { sim: "Pi の上のシミュレーション", vehicle: "車両アプリ（実機に出した指令）" };
+      info.textContent = `出どころ: ${SOURCES[m.source] ?? m.source}、${m.software}、${m.rate_hz} 回/秒、読み取り専用`;
       setStatus("接続済み（受信待ち）", "ok");
       return;
     }

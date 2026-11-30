@@ -109,7 +109,8 @@ h2{font-size:13px;margin:0 0 4px;color:var(--sub);font-weight:600}
 .hint{color:var(--sub);font-size:12px;margin-top:8px}
 #twinbox input[type=text]{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 6px;font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
 #twinbox input[type=text]:disabled,#twinbox button:disabled{opacity:.5;cursor:default}
-#twinbox .stats{margin-top:8px}#twinbox .stats .wide{grid-column:1/-1}
+#twinbox .stats{margin-top:8px}#twinbox .stats .wide{grid-column:1/-1}#twinbox .stats div[hidden]{display:none}
+#twinbox dd.bad{color:var(--danger);font-weight:700}
 #err{display:none;color:var(--danger);padding:0 16px}
 </style>
 </head>
@@ -211,7 +212,7 @@ h2{font-size:13px;margin:0 0 4px;color:var(--sub);font-weight:600}
     </details>
     <details id="twinbox" class="cfg">
       <summary>実機（Pi）の状態を見る（読み取り専用）</summary>
-      <p class="hint">Pi で <code>sdv-twin --source sim --listen 0.0.0.0:8765</code> を動かし、同じ Wi-Fi の PC から接続します。この画面からは Pi に何も送りません。手順: <code>rust/sdv-twin/README.md</code></p>
+      <p class="hint">Pi で <code>sdv-twin</code>（<code>--source sim</code> または <code>--source vehicle</code>、<code>--listen 0.0.0.0:8765</code>）を動かし、同じ Wi-Fi の PC から接続します。この画面からは Pi に何も送りません。手順: <code>rust/sdv-twin/README.md</code></p>
       <p id="twinHttps" class="msg err" hidden>この画面は https で開かれているため、Pi（ws://）にはつながりません。リポジトリの web/ を PC で配信して（例: <code>python3 -m http.server 8080</code>）、http://localhost:8080/ で開いてください。</p>
       <div class="row"><label for="twinUrl" style="width:auto">接続先</label><input id="twinUrl" type="text" spellcheck="false" autocomplete="off" style="flex:1;min-width:0" aria-label="sdv-twin のアドレス"></div>
       <div class="btns"><button id="twinConnect" class="primary">接続</button><button id="twinDisconnect" disabled>切断</button></div>
@@ -223,6 +224,7 @@ h2{font-size:13px;margin:0 0 4px;color:var(--sub);font-weight:600}
         <div><dt>yaw [deg] (+左回り)</dt><dd id="tw_yaw">-</dd></div><div><dt>steer cmd [deg] (+左)</dt><dd id="tw_sc">-</dd></div>
         <div class="wide"><dt>入力 thr / brk / steer</dt><dd id="tw_in">-</dd></div>
         <div class="wide"><dt>Safety</dt><dd id="tw_safety">-</dd></div>
+        <div class="wide" hidden><dt>実機の出力</dt><dd id="tw_host">-</dd></div>
         <div class="wide"><dt>受信</dt><dd id="tw_rate">-</dd></div>
       </dl>
     </details>

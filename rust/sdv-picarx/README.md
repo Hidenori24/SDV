@@ -101,6 +101,7 @@ It accepts one named option, `--config <file.json>`. The JSON config contains:
 | `i2c_device`, `robot_hat_address` | Linux I2C device path and 7-bit Robot HAT address |
 | `gpio_chip`, `left_direction_line`, `right_direction_line` | GPIO chip device path and line offsets |
 | `input_socket`, `input_max_age_ms` | Local input socket path and maximum input age |
+| `telemetry_socket` | Optional. Unix datagram socket of a local telemetry consumer (`sdv-twin --source vehicle --vehicle-socket <same path>`). Every fifth cycle (20 per second) the host sends what it applied: sampled input, vehicle state, the command after output holds and trial limits, the safety state, and whether the write succeeded. Sending never blocks; when no consumer is listening or it falls behind, the datagram is dropped and counted. Must differ from `input_socket` and `health_socket`. Omit it to send nothing. |
 | `trial_stationary_speed_tolerance_mps`, `trial_stationary_throttle_tolerance` | Maximum estimated speed and requested throttle accepted by the FOTA trial health check |
 | `virtual_ecu_workers` | Optional worker-process mode. `mode` defaults to `spawn` for existing configs and requires a trusted `binary`; set `mode` to `external` and omit `binary` to connect to externally managed workers. External mode may set `candidate_socket_directory` for isolated shadow workers. Invalid mode/binary combinations are rejected. Omit the whole field to keep in-process ECU tasks. |
 | `motor` | Forward direction polarity and measured minimum/maximum PWM duty |
