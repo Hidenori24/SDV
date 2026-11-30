@@ -1,0 +1,106 @@
+# 実機 FOTA ライブデモの手順
+
+同じネットワークにある PiCar-X を、ブラウザから運転し、FOTA でソフトを入れ替え、Config の数字を変えるデモです。設計は [fota-live-demo.md](../design/fota-live-demo.md)、実装計画は [fota-live-demo-plan.md](../design/fota-live-demo-plan.md)。
+
+> **実機ではまだ誰も通していません**（2026-12-01 時点）。PC 側・車側のソフトは、Linux の 1 台の上で `tools/demo/local_check.sh` を通しています（下の「家で通す前の確認」）。つまずいたら、そのまま教えてください。
+
+```
+見ている人の端末（ブラウザ）── http://<PC>:8080/ ──▶ PC: sdv-demo-server（署名・配信・中継。署名鍵はここだけ）
+                                                         ▲ WebSocket（:8090）。指示には MAC と counter
+                                                         │
+                                  Pi: sdv-car-agent（root）── 入力ソケット ──▶ 車両アプリ sdv-picarx
+                                        └─ sdv-fota install / launcher の再起動 ──▶ A/B・試験起動・確定 / ロールバック
+```
+
+## 準備（1 回だけ）
+
+前提: Pi は [pi_bringup.md](pi_bringup.md) の段階 1（FOTA の置き場所）まで済み、較正（[tools/pi/calib](../../tools/pi/calib/README.md)）の値が `~/picarx-calib.json` にあること。PC は Rust（rustup）と Python 3 が入っていること。
+
+### 1. PC（Mac / Linux）
+
+```sh
+git clone https://github.com/Hidenori24/SDV.git && cd SDV
+tools/demo/server_setup.sh --address <PC の IP アドレス>     # Mac なら: ipconfig getifaddr en0
+```
+
+- `sdv-fota-sign`（署名）と `sdv-demo-server` をビルドし、鍵（`demo-keys/`。git には入らない）を作ります
+- 最後に、Pi で打つコマンド（公開鍵と MAC の鍵の入ったもの）が表示されます。控えておきます
+- 署名の seed（`demo-keys/seed.hex`）は PC から出しません。Pi へ渡すのは、公開鍵と MAC の鍵だけです
+
+### 2. Pi
+
+```sh
+umask 022
+cd ~/SDV && git pull
+tools/pi/build_demo_images.sh            # 3 つの版（v1.0 / v1.1 / broken）と、エージェントなどをビルド。数分かかります
+```
+
+PC で、Pi のイメージを取ってきます:
+
+```sh
+scp '<ユーザー>@sdv-pi.local:sdv-demo-images/sdv-picarx-*' demo-images/
+```
+
+較正の `tools/pi/calib/host.sh` が動いていれば止めてから（同じ GPIO を使うため）、Pi で、PC に表示されたコマンドを打ちます:
+
+```sh
+tools/pi/fota_provision.sh --server <PC の IP> --public-key <hex> --mac-key <hex>
+```
+
+- 実行用のユーザー `sdv-app`、`/usr/bin` の道具、`/etc/sdv-picarx/vehicle.json`（較正の値。駆動の上限も較正の `max_forward_power` のまま）、最初のイメージ（v1.0 を slot a）、公開鍵、systemd（launcher とエージェント）を入れます
+- もう一度打っても、設定を入れ直すだけです（確定した版は消しません）
+
+### 3. PC でサーバを動かす
+
+```sh
+rust/sdv-demo/target/release/sdv-demo-server --config demo-server.json
+```
+
+- Mac では、初回に「受信接続を許可しますか」と聞かれます。**許可**します（Pi と見ている人の端末からつなぐため）
+- 同じネットワークの端末のブラウザで `http://<PC の IP>:8080/` を開きます。「サーバ: 接続」「車: 接続」になれば準備完了です
+
+## デモの順番（例）
+
+**最初は、タイヤを浮かせて通します。** HAT の電源スイッチに手が届くようにしておきます。
+
+1. **運転**: パッドを押して、少し前へ。指を離すと止まることを見せる
+2. **v1.1 を入れる**: 署名 → 取得 → 検査 → 書き込み → 再起動 → 試験起動（ここでステアが 2 回振れる）→ 確定。LED は速い点滅に（LED は `led_line` を設定したときだけ。下の「未確認」）
+3. **数字（Config）を変える**: 最大角を 10 度などに。範囲外（例: 80 度）は、送る前に画面が止める
+4. **壊れた版**: 試験起動で health に合格せず、自動で元の版に戻る
+5. **改ざんした更新**: 中身が署名と合わず、車が検査で拒否する（書きかけの分は捨てられ、今の版のまま）
+6. **E-Stop**: 押すと、解除するまで走れない
+
+版番号は毎回 1 つ上がります（1.2.0、1.3.0 …）。車は、今より古い版番号の更新を拒否するためです（ダウングレードの防止）。画面の「v1.0」も、新しい版番号で入ります。
+
+## 家で通す前の確認（Linux、Pi なし）
+
+```sh
+tools/demo/server_setup.sh --address 127.0.0.1
+tools/demo/local_check.sh
+```
+
+本物の `sdv-demo-server`・`sdv-car-agent`・`sdv-fota`・`sdv-fota-launcher` を、一時フォルダの中だけで動かし、画面の代わりの Node のスクリプトでボタンを押します。車両アプリは、小さなシェルスクリプトのイメージで代用します。2026-12-01 には、次の 15 項目が全部通りました:
+
+- 車がつながる、状態が届く
+- 運転が入力に届き、推定速度が上がる。動いている間の更新は拒否される。指示が途絶えると止まる
+- v1.1 が確定し、車の版が変わる。壊れた版はロールバック。改ざんは拒否（`PayloadHashMismatch`）
+- 範囲内の Config は確定、範囲外は送られない
+- E-Stop が届き、デッドマンの時間を過ぎても残り、解除できる
+
+## うまくいかないとき
+
+| 症状 | 見るところ |
+|---|---|
+| 画面が「サーバ: 未接続」 | PC で `sdv-demo-server` が動いているか。開いたアドレスが `http://<PC>:8080/` か（https では、つながりません） |
+| 「車: 未接続」 | Pi で `journalctl -u sdv-car-agent -f`。`/etc/sdv-demo/agent.json` の `server_ws` が PC のアドレスか。Mac のファイアウォールで受信を許可したか |
+| ボタンを押すと「署名できません」 | PC の `demo-images/` に `sdv-picarx-1.0` などがあるか |
+| 更新が「拒否」: 署名が合わない | Pi の公開鍵と PC の鍵が違う。`server_setup.sh` を打ち直したなら、`fota_provision.sh` も打ち直す |
+| 「指示を拒否しました（BadMac）」 | Pi の `/etc/sdv-demo/mac.key` と PC の `demo-keys/mac.key` が違う |
+| 試験起動がいつも元に戻る | `journalctl -u sdv-fota-launcher -f`。車両アプリが起動できているか（GPIO が使用中、I2C、設定） |
+| 更新が「止まってから」と拒否される | 運転を止めて 2 秒待つ（推定速度が 0 になるまで） |
+
+## 未確認のこと
+
+- 実機での通し（Pi の上の `fota_provision.sh` を含む）
+- Robot HAT の LED の GPIO の番号。分かったら、`/etc/sdv-picarx/vehicle.json` に `"led_line": <番号>` を足す（足さなければ、LED は点滅しない。振りは見える）
+- 試験起動の時間（署名の `trial_ms` 5000 ms）の中で、車両アプリが起動して振りを終えられるか
