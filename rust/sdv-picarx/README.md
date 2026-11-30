@@ -104,6 +104,8 @@ It accepts one named option, `--config <file.json>`. The JSON config contains:
 | `telemetry_socket` | Optional. Unix datagram socket of a local telemetry consumer (`sdv-twin --source vehicle --vehicle-socket <same path>`). Every fifth cycle (20 per second) the host sends what it applied: sampled input, vehicle state, the command after output holds and trial limits, the safety state, and whether the write succeeded. Sending never blocks; when no consumer is listening or it falls behind, the datagram is dropped and counted. Must differ from `input_socket` and `health_socket`. Omit it to send nothing. |
 | `trial_stationary_speed_tolerance_mps`, `trial_stationary_throttle_tolerance` | Maximum estimated speed and requested throttle accepted by the FOTA trial health check |
 | `virtual_ecu_workers` | Optional worker-process mode. `mode` defaults to `spawn` for existing configs and requires a trusted `binary`; set `mode` to `external` and omit `binary` to connect to externally managed workers. External mode may set `candidate_socket_directory` for isolated shadow workers. Invalid mode/binary combinations are rejected. Omit the whole field to keep in-process ECU tasks. |
+| `core_config` | Optional path to an ADR-0003 Config JSON for the virtual ECUs (for example the steering limit). Invalid JSON or out-of-range values stop the host before it opens any device. Omit it for the built-in defaults |
+| `led_line` | Optional GPIO line offset on `gpio_chip` for a demo LED. Used only by demo builds (below) |
 | `motor` | Forward direction polarity and measured minimum/maximum PWM duty |
 | `vehicle` | Measured drive and steering calibration used by the ECU adapter |
 
@@ -358,3 +360,21 @@ calibrated on the target vehicle before enabling forward power.
 ```sh
 cargo test --manifest-path rust/sdv-picarx/Cargo.toml
 ```
+
+## Demo builds (`SDV_DEMO_VARIANT`)
+
+For the live FOTA demo (`docs/design/fota-live-demo.md`), the image can be built so that each version looks different. The variant is fixed at compile time, so a FOTA update that swaps the image also changes what people see:
+
+```sh
+SDV_DEMO_VARIANT=1.1 cargo build --release --manifest-path rust/sdv-picarx/Cargo.toml --bin sdv-picarx
+```
+
+| `SDV_DEMO_VARIANT` | LED (`led_line`) | Steering greeting at start-up | Health |
+| --- | --- | --- | --- |
+| unset | off | none | normal (a normal build is unchanged) |
+| `1.0` | 1000 ms blink | right/left once | normal |
+| `1.1` | 250 ms blink | right/left twice | normal |
+| `broken` | 1000 ms blink | right/left once | never `READY`, so a FOTA trial of it rolls back |
+
+The greeting moves only the steering, to the Config `steering.max_steer_angle_rad`, 300 ms per position. It is the one exception to the trial-mode output suppression (`SDV_TRIAL_SLOT`): drive stays zero, and the greeting is skipped while E-stop is requested or the input does not report a stationary car.
+

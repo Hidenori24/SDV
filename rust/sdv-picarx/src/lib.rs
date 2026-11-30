@@ -9,6 +9,8 @@ pub mod linux_gpio;
 pub mod linux_i2c;
 #[cfg(target_os = "linux")]
 pub mod linux_input;
+#[cfg(target_os = "linux")]
+pub mod linux_led;
 pub mod output_hold;
 pub mod pwm;
 pub mod robothat;

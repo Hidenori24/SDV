@@ -73,7 +73,7 @@ impl Greeting {
     }
 
     /// Steering angle for this 10 ms cycle, or `None` once the greeting is over.
-    pub fn next(&mut self) -> Option<f32> {
+    pub fn next_angle(&mut self) -> Option<f32> {
         let index = (self.cycle / SEGMENT_CYCLES) as usize;
         let angle = *self.angles.get(index)?;
         self.cycle += 1;
@@ -112,7 +112,7 @@ mod tests {
 
     fn collect(mut greeting: Greeting) -> Vec<f32> {
         let mut out = Vec::new();
-        while let Some(angle) = greeting.next() {
+        while let Some(angle) = greeting.next_angle() {
             out.push(angle);
             assert!(out.len() < 10_000);
         }
@@ -139,7 +139,7 @@ mod tests {
     #[test]
     fn no_greeting_when_zero_swings() {
         let mut greeting = Greeting::new(0, 0.3);
-        assert_eq!(greeting.next(), None);
+        assert_eq!(greeting.next_angle(), None);
         assert!(greeting.is_done());
     }
 }
