@@ -24,7 +24,7 @@ ZERO_STATE = {"t": 0.0, "x": 0.0, "y": 0.0, "yaw": 0.0, "v": 0.0, "yaw_rate": 0.
 
 def main() -> int:
     sequence = 0
-    waiting = False
+    state = None  # "waiting" or "sending": print only when it changes
     with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as peer:
         try:
             while True:
@@ -40,13 +40,13 @@ def main() -> int:
                 }
                 try:
                     peer.sendto(json.dumps(frame).encode(), PATH)
-                    if waiting:
-                        print(f"sending to {PATH}", flush=True)
-                        waiting = False
+                    if state != "sending":
+                        print(f"sending a stand-still frame every {PERIOD_S * 1000:.0f} ms to {PATH}", flush=True)
+                        state = "sending"
                 except (FileNotFoundError, ConnectionRefusedError):
-                    if not waiting:
+                    if state != "waiting":
                         print(f"waiting for the host to create {PATH} ...", flush=True)
-                        waiting = True
+                        state = "waiting"
                 time.sleep(PERIOD_S)
         except KeyboardInterrupt:
             print(f"stopped after {sequence} frames", flush=True)
