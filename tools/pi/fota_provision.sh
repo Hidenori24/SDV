@@ -1,0 +1,108 @@
+#!/usr/bin/env bash
+# On the Pi: set up the real FOTA (stage 1, issue #206) and the live-demo car agent.
+#
+#   tools/pi/fota_provision.sh --server <PC address> --public-key <hex> --mac-key <hex>
+#
+# --public-key and --mac-key are printed by tools/demo/server_setup.sh / sdv-demo-server on the PC.
+# Needs, before it starts: the FOTA data volume mounted at /var/lib/sdv-fota (pi_bringup.md, stage 1),
+# the calibration in ~/picarx-calib.json (tools/pi/calib), and tools/pi/build_demo_images.sh run once.
+# Stop tools/pi/calib/host.sh first: the vehicle host started here needs the same GPIO lines.
+# It asks for sudo. Running it again re-applies the configuration; it does not reset an initialized slot.
+set -euo pipefail
+umask 022
+ROOT=$(cd "$(dirname "$0")/../.." && pwd)
+CALIB=${SDV_CALIB_CONFIG:-$HOME/picarx-calib.json}
+IMAGES=${SDV_DEMO_IMAGES:-$HOME/sdv-demo-images}
+SERVER="" PUBLIC_KEY="" MAC_KEY=""
+while [ $# -gt 0 ]; do
+  case "$1" in
+    --server) SERVER=$2; shift 2 ;;
+    --public-key) PUBLIC_KEY=$2; shift 2 ;;
+    --mac-key) MAC_KEY=$2; shift 2 ;;
+    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    *) echo "unknown option: $1" >&2; exit 2 ;;
+  esac
+done
+fail() { echo "fota_provision: $*" >&2; exit 1; }
+[ -n "$SERVER" ] && [ -n "$PUBLIC_KEY" ] && [ -n "$MAC_KEY" ] || fail "--server, --public-key and --mac-key are required (see --help)"
+[[ "$PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]] || fail "--public-key must be 64 hex digits"
+[[ "$MAC_KEY" =~ ^[0-9a-fA-F]{32,}$ ]] || fail "--mac-key must be at least 32 hex digits"
+findmnt --mountpoint /var/lib/sdv-fota >/dev/null || fail "/var/lib/sdv-fota is not mounted (pi_bringup.md, stage 1)"
+[ -f "$CALIB" ] || fail "$CALIB is missing (tools/pi/calib)"
+for f in "$IMAGES/sdv-picarx-1.0" "$ROOT/rust/sdv-fota/target/release/sdv-fota" "$ROOT/rust/sdv-fota/target/release/sdv-fota-launcher" \
+         "$ROOT/rust/sdv-picarx/target/release/sdv-picarx-health" "$ROOT/rust/sdv-demo/target/release/sdv-car-agent"; do
+  [ -e "$f" ] || fail "$f is missing: run tools/pi/build_demo_images.sh first"
+done
+if pgrep -x sdv-picarx >/dev/null && ! systemctl is-active --quiet sdv-fota-launcher.service; then
+  fail "a sdv-picarx is running (tools/pi/calib/host.sh?): stop it first"
+fi
+
+echo "== 1. the application account and the binaries"
+id sdv-app >/dev/null 2>&1 || sudo useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sdv-app
+sudo install -m 0755 "$ROOT/rust/sdv-fota/target/release/sdv-fota" /usr/bin/sdv-fota
+sudo install -m 0755 "$ROOT/rust/sdv-fota/target/release/sdv-fota-launcher" /usr/bin/sdv-fota-launcher
+sudo install -m 0755 "$ROOT/rust/sdv-picarx/target/release/sdv-picarx-health" /usr/bin/sdv-picarx-health
+sudo install -m 0755 "$ROOT/rust/sdv-demo/target/release/sdv-car-agent" /usr/bin/sdv-car-agent
+
+echo "== 2. the vehicle host's configuration (calibration from $CALIB)"
+TMP=$(mktemp -d)
+trap 'rm -rf "$TMP"' EXIT
+python3 - "$ROOT/rust/sdv-picarx/config/pi5.fota.disabled.example.json" "$CALIB" "$TMP/vehicle.json" <<'PY'
+import json, sys
+base = json.load(open(sys.argv[1]))
+calib = json.load(open(sys.argv[2]))
+base["gpio_chip"] = "/dev/gpiochip0"            # the RP1 on the Pi 5 (checked with sdv-picarx-discover)
+base["motor"] = calib["motor"]
+base["vehicle"] = calib["vehicle"]
+base["core_config"] = "/etc/sdv-picarx/core.json"
+json.dump(base, open(sys.argv[3], "w"), indent=2)
+PY
+echo '{"schema": 1, "steering": {"max_steer_angle_rad": 0.35}}' > "$TMP/core.json"
+sudo install -d -o root -g root -m 0755 /etc/sdv-picarx
+sudo install -o root -g root -m 0644 "$TMP/vehicle.json" /etc/sdv-picarx/vehicle.json
+[ -e /etc/sdv-picarx/core.json ] || sudo install -o root -g root -m 0644 "$TMP/core.json" /etc/sdv-picarx/core.json
+
+echo "== 3. the first image (v1.0) in slot a"
+sudo install -d -o root -g root -m 0755 /var/lib/sdv-fota/slots /var/lib/sdv-fota/slots/a /var/lib/sdv-fota/slots/b
+if sudo sdv-fota status --state-root /var/lib/sdv-fota >/dev/null 2>&1; then
+  echo "   already initialized:"; sudo sdv-fota status --state-root /var/lib/sdv-fota | grep -E '^(active_version|trial)' | sed 's/^/   /'
+else
+  sudo install -o root -g root -m 0755 "$IMAGES/sdv-picarx-1.0" /var/lib/sdv-fota/slots/a/sdv-image.bin
+  sudo sdv-fota init --state-root /var/lib/sdv-fota --active-slot a --active-version 1.0.0 --security-version 1
+fi
+
+echo "== 4. the trusted public key and the launcher's identity"
+sudo install -d -o root -g root -m 0755 /etc/sdv-fota
+printf 'demo %s\n' "$PUBLIC_KEY" | sudo tee /etc/sdv-fota/trusted-keys >/dev/null
+sudo chmod 0644 /etc/sdv-fota/trusted-keys
+GROUPS_CSV=$(for g in i2c gpio; do getent group "$g" | cut -d: -f3; done | paste -sd, -)
+printf 'SDV_FOTA_APP_UID=%s\nSDV_FOTA_APP_GID=%s\nSDV_FOTA_APP_GROUPS=%s\nSDV_FOTA_ECU_APP_UID=%s\nSDV_FOTA_ECU_APP_GID=%s\nSDV_FOTA_ECU_APP_GROUPS=\nSDV_PICARX_CONFIG=/etc/sdv-picarx/vehicle.json\n' \
+  "$(id -u sdv-app)" "$(id -g sdv-app)" "$GROUPS_CSV" "$(id -u sdv-app)" "$(id -g sdv-app)" | sudo tee /etc/default/sdv-fota-launcher >/dev/null
+sudo chmod 0644 /etc/default/sdv-fota-launcher
+
+echo "== 5. the car agent"
+sudo install -d -o root -g root -m 0700 /etc/sdv-demo
+printf '%s\n' "$MAC_KEY" | sudo tee /etc/sdv-demo/mac.key >/dev/null
+sudo chmod 0600 /etc/sdv-demo/mac.key
+python3 - "$ROOT/deploy/demo/agent.example.json" "$SERVER" "$PUBLIC_KEY" "$TMP/agent.json" <<'PY'
+import json, sys
+agent = json.load(open(sys.argv[1]))
+agent["server_ws"] = f"ws://{sys.argv[2]}:8090/"
+agent["config_public_key_hex"] = sys.argv[3]
+json.dump(agent, open(sys.argv[4], "w"), indent=2)
+PY
+sudo install -o root -g root -m 0600 "$TMP/agent.json" /etc/sdv-demo/agent.json
+
+echo "== 6. systemd"
+sudo install -m 0644 "$ROOT/deploy/systemd/var-lib-sdv\\x2dfota.mount" /etc/systemd/system/
+sudo install -m 0644 "$ROOT/deploy/systemd/sdv-fota-launcher.service" /etc/systemd/system/
+sudo install -m 0644 "$ROOT/deploy/systemd/sdv-car-agent.service" /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now sdv-fota-launcher.service
+sudo systemctl enable --now sdv-car-agent.service
+sudo systemctl restart sdv-fota-launcher.service sdv-car-agent.service
+sleep 3
+systemctl --no-pager --lines=5 status sdv-fota-launcher.service sdv-car-agent.service || true
+echo
+echo "完了。PC の画面（http://$SERVER:8080/）の「車: 接続」を見てください。"
+echo "ログ: journalctl -u sdv-fota-launcher -u sdv-car-agent -f"

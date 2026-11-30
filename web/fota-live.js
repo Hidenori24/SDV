@@ -49,7 +49,6 @@ function onMessage(m) {
 }
 
 function addStep(step, detail) {
-  if (step === "fetch") { $("timeline").textContent = ""; $("notice").textContent = ""; }
   const li = document.createElement("li");
   li.className = step;
   const b = document.createElement("b");

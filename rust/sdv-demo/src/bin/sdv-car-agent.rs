@@ -353,10 +353,7 @@ fn handle(
                 let mut sink = |event: CarEvent| {
                     let _ = events.send(event);
                 };
-                let _ = events.send(CarEvent::Progress {
-                    step: protocol::Step::Fetch,
-                    detail: format!("{label}（版番号 {version}）"),
-                });
+                eprintln!("sdv-car-agent: installing {label} as {version}");
                 agent::install_fw(
                     &mut RealSystem,
                     &settings,

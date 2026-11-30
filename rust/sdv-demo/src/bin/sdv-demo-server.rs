@@ -67,9 +67,12 @@ fn read_hex_file(path: &Path) -> Result<Vec<u8>, String> {
 
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let path = match args.as_slice() {
-        [flag, path] if flag == "--config" => PathBuf::from(path),
-        _ => return Err("usage: sdv-demo-server --config <server.json>".into()),
+    let (path, print_keys) = match args.as_slice() {
+        [flag, path] if flag == "--config" => (PathBuf::from(path), false),
+        [flag, path, keys] if flag == "--config" && keys == "--print-keys" => {
+            (PathBuf::from(path), true)
+        }
+        _ => return Err("usage: sdv-demo-server --config <server.json> [--print-keys]".into()),
     };
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
@@ -79,6 +82,15 @@ fn run() -> Result<(), String> {
         .try_into()
         .map_err(|_| "the seed must be 32 bytes")?;
     let mac_key = read_hex_file(&config.mac_key_file)?;
+    if print_keys {
+        // For tools/pi/fota_provision.sh on the Pi: the public half and the MAC key, never the seed.
+        println!(
+            "public_key {}",
+            protocol::to_hex(&sdv_sec::ed25519_public_key(&seed))
+        );
+        println!("mac_key {}", protocol::to_hex(&mac_key));
+        return Ok(());
+    }
     std::fs::create_dir_all(&config.packages_dir).map_err(|e| e.to_string())?;
     println!(
         "Config の公開鍵（車の agent.json の config_public_key_hex に書く）: {}",
