@@ -18,6 +18,7 @@ pub mod safety;
 pub mod scenario;
 pub mod sim;
 pub mod swc;
+pub mod telemetry;
 pub mod trial;
 
 use bus::Node;

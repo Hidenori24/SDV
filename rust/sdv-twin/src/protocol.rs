@@ -8,6 +8,7 @@
 
 use sdv_core::rte::SystemState;
 use sdv_core::sim::Row;
+use sdv_core::telemetry::{TelemetrySystemState, VehicleTelemetry};
 use serde::Serialize;
 
 /// Protocol version carried in [`Hello::proto`].
@@ -19,6 +20,8 @@ pub const PROTOCOL_VERSION: u32 = 1;
 pub enum Source {
     /// `sdv-core`'s simulation running on the relay host (no vehicle needed).
     Sim,
+    /// The vehicle host (`sdv-picarx`) on the same machine, over a local Unix datagram socket.
+    Vehicle,
 }
 
 /// First message on every connection.
@@ -68,6 +71,17 @@ pub struct StateFrame {
     pub cmd: Cmd,
     pub state: State,
     pub safety: SafetyView,
+    /// Only from the vehicle source: what the host saw while applying the command.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub host: Option<HostView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct HostView {
+    /// E-stop request from the input peer.
+    pub estop_input: bool,
+    /// Whether the platform accepted the command (false: the actuator write failed).
+    pub apply_ok: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -150,6 +164,48 @@ impl StateFrame {
                 estop: row.safety.estop,
                 system_state: system_state_name(row.safety.system_state),
             },
+            host: None,
+        }
+    }
+
+    /// Frame for a vehicle-host snapshot. `tick` is the host's applied-cycle count and `t` is that
+    /// count in seconds; `cmd` is what reached the actuators (after holds and trial limits).
+    pub fn from_vehicle(seq: u64, telemetry: &VehicleTelemetry) -> Self {
+        Self {
+            kind: "state",
+            seq,
+            tick: telemetry.cycle,
+            t: telemetry.cycle as f32 * 0.01,
+            input: Input {
+                throttle: telemetry.input.throttle,
+                brake: telemetry.input.brake,
+                steer: telemetry.input.steer,
+            },
+            cmd: Cmd {
+                drive_accel: telemetry.command.drive_accel,
+                brake_decel: telemetry.command.brake_decel,
+                steer_angle: telemetry.command.steer_angle,
+            },
+            state: State {
+                x: telemetry.vehicle.x,
+                y: telemetry.vehicle.y,
+                yaw: telemetry.vehicle.yaw,
+                v: telemetry.vehicle.v,
+                yaw_rate: telemetry.vehicle.yaw_rate,
+                wheel_omega: telemetry.vehicle.wheel_omega,
+            },
+            safety: SafetyView {
+                estop: telemetry.safety.estop,
+                system_state: match telemetry.safety.system_state {
+                    TelemetrySystemState::Normal => "normal",
+                    TelemetrySystemState::Degraded => "degraded",
+                    TelemetrySystemState::Estop => "estop",
+                },
+            },
+            host: Some(HostView {
+                estop_input: telemetry.estop_input,
+                apply_ok: telemetry.apply_ok,
+            }),
         }
     }
 

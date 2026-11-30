@@ -25,6 +25,7 @@ use sdv_picarx::linux_i2c::I2cTransport;
 use sdv_picarx::linux_input::{Error as InputError, UnixDatagramInputSource};
 use sdv_picarx::output_hold::StickyOutputHold;
 use sdv_picarx::robothat::{Actuators, MotorCalibration};
+use sdv_picarx::telemetry::{TelemetryPlatform, TelemetrySender};
 use sdv_picarx::{Calibration, InputSource, PiCarX, RobotHat};
 use serde::Deserialize;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -40,6 +41,9 @@ struct HostConfig {
     right_direction_line: u32,
     input_socket: PathBuf,
     health_socket: PathBuf,
+    /// Optional local consumer (`sdv-twin --source vehicle`) for applied-state telemetry.
+    #[serde(default)]
+    telemetry_socket: Option<PathBuf>,
     input_max_age_ms: u64,
     trial_stationary_speed_tolerance_mps: f32,
     trial_stationary_throttle_tolerance: f32,
@@ -110,6 +114,9 @@ impl HostConfig {
             || self.trial_stationary_throttle_tolerance < 0.0
             || self.left_direction_line == self.right_direction_line
             || self.input_socket == self.health_socket
+            || self.telemetry_socket.as_ref().is_some_and(|telemetry| {
+                telemetry == &self.input_socket || telemetry == &self.health_socket
+            })
             || self
                 .virtual_ecu_workers
                 .as_ref()
@@ -212,6 +219,8 @@ struct HealthServer {
     socket_identity: (u64, u64),
 }
 
+/// Applied cycles per telemetry datagram: 20 per second at the 10 ms ECU period.
+const TELEMETRY_EVERY_CYCLES: u64 = 5;
 const HOLD_REQUEST: &[u8] = b"SDVHOLD1\n";
 const HOLD_ACK: &[u8] = b"SDVHELD1\n";
 const HOLD_NOT_READY: &[u8] = b"SDVNOTREADY\n";
@@ -808,8 +817,18 @@ fn run() -> Result<(), String> {
             .map_err(|error| format!("shutdown motor stop failed: {error:?}"));
     }
 
-    let platform = PiCarX::new(inputs, actuators, vehicle_calibration)
-        .map_err(|error| format!("cannot initialize PiCar-X platform: {error}"))?;
+    let telemetry = config
+        .telemetry_socket
+        .as_ref()
+        .map(TelemetrySender::new)
+        .transpose()
+        .map_err(|error| format!("cannot create the telemetry socket: {error}"))?;
+    let platform = TelemetryPlatform::new(
+        PiCarX::new(inputs, actuators, vehicle_calibration)
+            .map_err(|error| format!("cannot initialize PiCar-X platform: {error}"))?,
+        telemetry,
+        TELEMETRY_EVERY_CYCLES,
+    );
     let mut reporting_platform = HealthReportingPlatform {
         platform,
         health,
@@ -927,6 +946,32 @@ mod tests {
         fn stop(&mut self) -> Result<(), Self::Error> {
             Ok(())
         }
+    }
+
+    #[test]
+    fn telemetry_socket_is_optional_and_must_not_reuse_another_socket() {
+        let config: HostConfig = serde_json::from_str(VALID_CONFIG).unwrap();
+        assert!(
+            config.telemetry_socket.is_none(),
+            "existing configs keep working"
+        );
+
+        let with = |path: &str| -> HostConfig {
+            let mut value: serde_json::Value = serde_json::from_str(VALID_CONFIG).unwrap();
+            value["telemetry_socket"] = path.into();
+            serde_json::from_value(value).unwrap()
+        };
+        let config = with("/run/sdv-twin/vehicle.sock");
+        assert_eq!(
+            config.telemetry_socket,
+            Some(PathBuf::from("/run/sdv-twin/vehicle.sock"))
+        );
+        assert!(config.calibrations().is_ok());
+
+        let input = config.input_socket.to_str().unwrap().to_owned();
+        let health = config.health_socket.to_str().unwrap().to_owned();
+        assert!(with(&input).calibrations().is_err());
+        assert!(with(&health).calibrations().is_err());
     }
 
     #[test]

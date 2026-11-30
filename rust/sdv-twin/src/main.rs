@@ -1,58 +1,75 @@
 //! `sdv-twin`: stream SDV vehicle state to browsers on the same network (read-only).
 
 use std::net::TcpListener;
+use std::path::PathBuf;
 use std::process::ExitCode;
 use std::sync::atomic::AtomicBool;
 
 use sdv_twin::protocol::{Hello, Source};
-use sdv_twin::{sim_source, Hub, Server};
+use sdv_twin::{sim_source, vehicle_source, Hub, Server};
 
 const USAGE: &str = "\
-usage: sdv-twin --source sim [--listen ADDR:PORT] [--rate-hz N]
+usage: sdv-twin --source sim [--rate-hz N] [--listen ADDR:PORT]
+       sdv-twin --source vehicle --vehicle-socket PATH [--listen ADDR:PORT]
 
 Streams vehicle state to browsers over WebSocket. Read-only: nothing a browser sends is acted on.
 
-  --source sim        run sdv-core's simulation here (no vehicle needed)
-  --listen ADDR:PORT  where to accept browsers (default 127.0.0.1:8765, this machine only;
-                      use 0.0.0.0:8765 to accept PCs on the same network)
-  --rate-hz N         state frames per second, 1..100 (default 20)";
+  --source sim            run sdv-core's simulation here (no vehicle needed)
+  --source vehicle        forward what the vehicle host (sdv-picarx) sends to --vehicle-socket
+  --vehicle-socket PATH   Unix datagram socket to create; set the same path as telemetry_socket
+                          in the sdv-picarx configuration
+  --listen ADDR:PORT      where to accept browsers (default 127.0.0.1:8765, this machine only;
+                          use 0.0.0.0:8765 to accept PCs on the same network)
+  --rate-hz N             simulation frames per second, 1..100 (default 20)";
+
+#[derive(Debug, PartialEq)]
+enum SourceArg {
+    Sim { rate_hz: u32 },
+    Vehicle { socket: PathBuf },
+}
 
 #[derive(Debug)]
 struct Args {
     listen: String,
-    rate_hz: u32,
+    source: SourceArg,
 }
 
 fn parse_args(mut args: impl Iterator<Item = String>) -> Result<Args, String> {
-    let mut parsed = Args {
-        listen: "127.0.0.1:8765".into(),
-        rate_hz: 20,
-    };
-    let mut source = None;
+    let mut listen = "127.0.0.1:8765".to_string();
+    let (mut source, mut rate_hz, mut socket) = (None, None, None);
     while let Some(flag) = args.next() {
         let mut value = || args.next().ok_or_else(|| format!("{flag} needs a value"));
         match flag.as_str() {
             "--source" => source = Some(value()?),
-            "--listen" => parsed.listen = value()?,
+            "--listen" => listen = value()?,
+            "--vehicle-socket" => socket = Some(PathBuf::from(value()?)),
             "--rate-hz" => {
                 let v = value()?;
-                parsed.rate_hz = v
-                    .parse()
-                    .ok()
-                    .filter(|r| (1..=100).contains(r))
-                    .ok_or_else(|| format!("--rate-hz must be 1..100, got {v}"))?;
+                rate_hz = Some(
+                    v.parse()
+                        .ok()
+                        .filter(|r| (1..=100).contains(r))
+                        .ok_or_else(|| format!("--rate-hz must be 1..100, got {v}"))?,
+                );
             }
             "-h" | "--help" => return Err(String::new()),
             other => return Err(format!("unknown argument: {other}")),
         }
     }
-    match source.as_deref() {
-        Some("sim") => Ok(parsed),
-        Some(other) => Err(format!(
-            "unknown --source {other} (only `sim` exists so far; the vehicle source is issue #193)"
-        )),
-        None => Err("--source is required".into()),
-    }
+    let source = match (source.as_deref(), socket, rate_hz) {
+        (Some("sim"), None, rate_hz) => SourceArg::Sim {
+            rate_hz: rate_hz.unwrap_or(20),
+        },
+        (Some("sim"), Some(_), _) => return Err("--vehicle-socket is for --source vehicle".into()),
+        (Some("vehicle"), Some(socket), None) => SourceArg::Vehicle { socket },
+        (Some("vehicle"), None, _) => return Err("--source vehicle needs --vehicle-socket".into()),
+        (Some("vehicle"), Some(_), Some(_)) => {
+            return Err("--rate-hz is for --source sim (the vehicle host sets its own rate)".into())
+        }
+        (Some(other), _, _) => return Err(format!("unknown --source {other} (sim or vehicle)")),
+        (None, _, _) => return Err("--source is required".into()),
+    };
+    Ok(Args { listen, source })
 }
 
 fn main() -> ExitCode {
@@ -66,6 +83,20 @@ fn main() -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    // Bind the vehicle socket first, so a bad path fails before anything listens on the network.
+    let vehicle_socket = match &args.source {
+        SourceArg::Vehicle { socket } => match vehicle_source::bind(socket) {
+            Ok(bound) => Some(bound),
+            Err(error) => {
+                eprintln!(
+                    "sdv-twin: cannot create the vehicle socket {}: {error}",
+                    socket.display()
+                );
+                return ExitCode::FAILURE;
+            }
+        },
+        SourceArg::Sim { .. } => None,
+    };
     let listener = match TcpListener::bind(&args.listen) {
         Ok(listener) => listener,
         Err(error) => {
@@ -74,8 +105,11 @@ fn main() -> ExitCode {
         }
     };
     let hub = Hub::new();
-    let hello = Hello::new(Source::Sim, args.rate_hz).to_json();
-    let server = match Server::start(listener, hub.clone(), hello) {
+    let hello = match &args.source {
+        SourceArg::Sim { rate_hz } => Hello::new(Source::Sim, *rate_hz),
+        SourceArg::Vehicle { .. } => Hello::new(Source::Vehicle, vehicle_source::NOMINAL_RATE_HZ),
+    };
+    let server = match Server::start(listener, hub.clone(), hello.to_json()) {
         Ok(server) => server,
         Err(error) => {
             eprintln!("sdv-twin: cannot start: {error}");
@@ -83,7 +117,15 @@ fn main() -> ExitCode {
         }
     };
     let addr = server.local_addr();
-    println!("sdv-twin: source sim, {} frames/s, read-only", args.rate_hz);
+    match &args.source {
+        SourceArg::Sim { rate_hz } => {
+            println!("sdv-twin: source sim, {rate_hz} frames/s, read-only")
+        }
+        SourceArg::Vehicle { socket } => println!(
+            "sdv-twin: source vehicle (receiving on {}), read-only",
+            socket.display()
+        ),
+    }
     println!("sdv-twin: listening on ws://{addr}/");
     if addr.ip().is_unspecified() {
         if let Ok(host) = std::fs::read_to_string("/proc/sys/kernel/hostname") {
@@ -99,29 +141,68 @@ fn main() -> ExitCode {
             addr.port()
         );
     }
-    // Runs until the process is stopped (Ctrl+C / systemd).
-    sim_source::run(&hub, args.rate_hz, &AtomicBool::new(false));
+    // Both sources run until the process is stopped (Ctrl+C / systemd).
+    let running = AtomicBool::new(false);
+    let status = match (&args.source, vehicle_socket) {
+        (SourceArg::Sim { rate_hz }, _) => {
+            sim_source::run(&hub, *rate_hz, &running);
+            ExitCode::SUCCESS
+        }
+        (SourceArg::Vehicle { .. }, Some(socket)) => {
+            match vehicle_source::run(&socket, &hub, &running) {
+                Ok(_) => ExitCode::SUCCESS,
+                Err(error) => {
+                    eprintln!("sdv-twin: vehicle socket failed: {error}");
+                    ExitCode::FAILURE
+                }
+            }
+        }
+        (SourceArg::Vehicle { .. }, None) => unreachable!("bound above"),
+    };
     drop(server);
-    ExitCode::SUCCESS
+    status
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_args;
+    use super::{parse_args, SourceArg};
+    use std::path::PathBuf;
 
     fn parse(args: &[&str]) -> Result<super::Args, String> {
         parse_args(args.iter().map(|s| s.to_string()))
     }
 
     #[test]
-    fn source_is_required_and_only_sim_is_known() {
+    fn sim_source_defaults() {
         assert!(parse(&[]).is_err());
-        assert!(parse(&["--source", "vehicle"])
-            .unwrap_err()
-            .contains("#193"));
         let args = parse(&["--source", "sim"]).unwrap();
         assert_eq!(args.listen, "127.0.0.1:8765");
-        assert_eq!(args.rate_hz, 20);
+        assert_eq!(args.source, SourceArg::Sim { rate_hz: 20 });
+        assert!(parse(&["--source", "replay"]).is_err());
+    }
+
+    #[test]
+    fn vehicle_source_needs_its_socket_and_takes_no_rate() {
+        assert!(parse(&["--source", "vehicle"])
+            .unwrap_err()
+            .contains("--vehicle-socket"));
+        let args = parse(&["--source", "vehicle", "--vehicle-socket", "/run/x.sock"]).unwrap();
+        assert_eq!(
+            args.source,
+            SourceArg::Vehicle {
+                socket: PathBuf::from("/run/x.sock")
+            }
+        );
+        assert!(parse(&[
+            "--source",
+            "vehicle",
+            "--vehicle-socket",
+            "/s",
+            "--rate-hz",
+            "5"
+        ])
+        .is_err());
+        assert!(parse(&["--source", "sim", "--vehicle-socket", "/s"]).is_err());
     }
 
     #[test]
@@ -131,8 +212,8 @@ mod tests {
         assert_eq!(
             parse(&["--source", "sim", "--rate-hz", "50"])
                 .unwrap()
-                .rate_hz,
-            50
+                .source,
+            SourceArg::Sim { rate_hz: 50 }
         );
     }
 }
