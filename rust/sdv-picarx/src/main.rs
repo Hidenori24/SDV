@@ -16,6 +16,7 @@ use sdv_core::rte::ActuatorCmd;
 use sdv_core::runtime::VehicleActuation;
 use sdv_core::runtime::{VehicleRuntime, VirtualEcuId};
 use sdv_core::runtime_host::{self, SystemClock, ECU_PERIOD};
+use sdv_picarx::demo::{Greeting, Variant};
 use sdv_picarx::ecu_process_coordinator::{
     CandidateRouteOperation, CandidateRouteRequest, EcuProcessCoordinator,
     EcuProcessVehicleExecutor,
@@ -49,6 +50,12 @@ struct HostConfig {
     trial_stationary_throttle_tolerance: f32,
     #[serde(default)]
     virtual_ecu_workers: Option<VirtualEcuWorkerConfig>,
+    /// Optional ADR-0003 Config JSON for the virtual ECUs. Without it the built-in defaults apply.
+    #[serde(default)]
+    core_config: Option<PathBuf>,
+    /// Optional GPIO line (on `gpio_chip`) of an LED that a demo build blinks.
+    #[serde(default)]
+    led_line: Option<u32>,
     motor: MotorConfig,
     vehicle: VehicleConfig,
 }
@@ -169,9 +176,20 @@ struct RuntimeHealth {
     max_age: Duration,
     stationary_speed_tolerance_mps: f32,
     stationary_throttle_tolerance: f32,
+    never_ready: bool,
 }
 
 impl RuntimeHealth {
+    /// A deliberately broken demo build: it runs, but never reports healthy (its FOTA trial fails).
+    fn with_never_ready(mut self, never_ready: bool) -> Self {
+        self.never_ready = never_ready;
+        self
+    }
+
+    fn is_stationary(&self) -> bool {
+        self.stationary.load(Ordering::Acquire)
+    }
+
     fn new(
         max_age: Duration,
         stationary_speed_tolerance_mps: f32,
@@ -185,6 +203,7 @@ impl RuntimeHealth {
             max_age,
             stationary_speed_tolerance_mps,
             stationary_throttle_tolerance,
+            never_ready: false,
         }
     }
 
@@ -203,6 +222,9 @@ impl RuntimeHealth {
     }
 
     fn is_healthy(&self) -> bool {
+        if self.never_ready {
+            return false;
+        }
         if !self.saw_cycle.load(Ordering::Acquire) || !self.stationary.load(Ordering::Acquire) {
             return false;
         }
@@ -640,6 +662,8 @@ struct HealthReportingPlatform<P> {
     health: Arc<RuntimeHealth>,
     trial_mode: bool,
     output_hold: StickyOutputHold,
+    greeting: Option<Greeting>,
+    led: Option<BlinkingLed>,
 }
 
 impl<P: VehiclePlatform> VehiclePlatform for HealthReportingPlatform<P> {
@@ -659,13 +683,21 @@ impl<P: VehiclePlatform> VehiclePlatform for HealthReportingPlatform<P> {
     }
 
     fn apply(&mut self, actuation: VehicleActuation) -> Result<(), Self::Error> {
+        let greeting_angle = self.greeting.as_mut().and_then(Greeting::next_angle);
+        if self.greeting.as_ref().is_some_and(Greeting::is_done) {
+            self.greeting = None;
+        }
+        if let Some(led) = &mut self.led {
+            led.tick();
+        }
         self.output_hold.apply(
             &mut self.platform,
-            if self.trial_mode {
-                trial_safe_actuation(actuation)
-            } else {
-                actuation
-            },
+            demo_actuation(
+                actuation,
+                self.trial_mode,
+                greeting_angle,
+                self.health.is_stationary(),
+            ),
         )?;
         self.health.mark_cycle();
         Ok(())
@@ -673,6 +705,64 @@ impl<P: VehiclePlatform> VehiclePlatform for HealthReportingPlatform<P> {
 
     fn stop(&mut self) -> Result<(), Self::Error> {
         self.platform.stop()
+    }
+}
+
+/// The demo greeting may move only the steering, only while E-stop is clear and the car is
+/// stationary, and it is the one exception to the trial-mode output suppression. Drive stays zero.
+fn demo_actuation(
+    actuation: VehicleActuation,
+    trial_mode: bool,
+    greeting_angle: Option<f32>,
+    stationary: bool,
+) -> VehicleActuation {
+    match greeting_angle {
+        Some(angle) if !actuation.safety.estop && stationary => VehicleActuation {
+            command: ActuatorCmd {
+                steer_angle_cmd: angle,
+                ..ActuatorCmd::default()
+            },
+            safety: actuation.safety,
+        },
+        _ if trial_mode => trial_safe_actuation(actuation),
+        _ => actuation,
+    }
+}
+
+fn load_core_config(path: &std::path::Path) -> Result<sdv_core::config::Config, String> {
+    let text = fs::read_to_string(path)
+        .map_err(|error| format!("cannot read core config {}: {error}", path.display()))?;
+    sdv_core::config::parse(&text).map_err(|errors| {
+        let reasons: Vec<String> = errors
+            .iter()
+            .map(|error| format!("{}: {}", error.path, error.reason))
+            .collect();
+        format!(
+            "invalid core config {}: {}",
+            path.display(),
+            reasons.join("; ")
+        )
+    })
+}
+
+/// Blinks a demo LED from the control cycle count. Failures are reported once and ignored.
+struct BlinkingLed {
+    led: sdv_picarx::linux_led::LinuxLed,
+    half_period_cycles: u64,
+    cycle: u64,
+    warned: bool,
+}
+
+impl BlinkingLed {
+    fn tick(&mut self) {
+        let on = (self.cycle / self.half_period_cycles).is_multiple_of(2);
+        self.cycle += 1;
+        if let Err(error) = self.led.set(on) {
+            if !self.warned {
+                eprintln!("sdv-picarx: demo LED write failed (ignored): {error}");
+                self.warned = true;
+            }
+        }
     }
 }
 
@@ -752,6 +842,11 @@ fn run() -> Result<(), String> {
     let config: HostConfig = serde_json::from_slice(&config_data)
         .map_err(|error| format!("invalid configuration: {error}"))?;
     let (motor_calibration, vehicle_calibration) = config.calibrations().map_err(str::to_owned)?;
+    let core_config = match &config.core_config {
+        Some(path) => load_core_config(path)?,
+        None => sdv_core::config::Config::default(),
+    };
+    let variant = Variant::from_build();
     let candidate_promotion_enabled = config.virtual_ecu_workers.as_ref().is_some_and(|workers| {
         workers.mode == VirtualEcuWorkerMode::External
             && workers.candidate_socket_directory.is_some()
@@ -775,11 +870,30 @@ fn run() -> Result<(), String> {
     let mut actuators = Actuators::initialize(i2c, directions, motor_calibration)
         .map_err(|error| format!("cannot initialize Robot HAT actuators: {error:?}"))?;
 
-    let health = Arc::new(RuntimeHealth::new(
-        Duration::from_millis(config.input_max_age_ms),
-        config.trial_stationary_speed_tolerance_mps,
-        config.trial_stationary_throttle_tolerance,
-    ));
+    let health = Arc::new(
+        RuntimeHealth::new(
+            Duration::from_millis(config.input_max_age_ms),
+            config.trial_stationary_speed_tolerance_mps,
+            config.trial_stationary_throttle_tolerance,
+        )
+        .with_never_ready(variant.health_never_ready()),
+    );
+    let led = match (config.led_line, variant.blink_period_ms()) {
+        (Some(line), Some(period_ms)) => Some(BlinkingLed {
+            led: sdv_picarx::linux_led::LinuxLed::open(&config.gpio_chip, line)
+                .map_err(|error| format!("cannot open the demo LED line: {error:?}"))?,
+            half_period_cycles: (u64::from(period_ms) / 2 / 10).max(1),
+            cycle: 0,
+            warned: false,
+        }),
+        _ => None,
+    };
+    let greeting = (variant.swings() > 0).then(|| {
+        Greeting::new(
+            variant.swings(),
+            core_config.steering_params().max_steer_angle_rad,
+        )
+    });
     let mut health_server = HealthServer::bind(config.health_socket, Arc::clone(&health))
         .map_err(|error| format!("cannot bind vehicle health socket: {error}"))?;
     let (route_request_sender, route_request_receiver) = mpsc::sync_channel(1);
@@ -834,6 +948,8 @@ fn run() -> Result<(), String> {
         health,
         trial_mode,
         output_hold: output_hold.clone(),
+        greeting,
+        led,
     };
     let result = match config.virtual_ecu_workers {
         Some(worker_config) => {
@@ -864,7 +980,7 @@ fn run() -> Result<(), String> {
                 }
             };
             let mut executor = EcuProcessVehicleExecutor::new(
-                VehicleRuntime::default(),
+                VehicleRuntime::new(core_config.clone()),
                 reporting_platform,
                 coordinator,
             );
@@ -877,7 +993,8 @@ fn run() -> Result<(), String> {
             .map_err(|error| format!("vehicle worker runtime stopped: {error:?}"))
         }
         None => {
-            let mut executor = VehicleExecutor::new(VehicleRuntime::default(), reporting_platform);
+            let mut executor =
+                VehicleExecutor::new(VehicleRuntime::new(core_config), reporting_platform);
             runtime_host::run(&mut executor, &mut SystemClock::default(), || {
                 shutdown.load(Ordering::Relaxed)
             })
@@ -1570,5 +1687,95 @@ mod tests {
 
         assert_eq!(safe.command, ActuatorCmd::default());
         assert_eq!(safe.safety, actuation.safety);
+    }
+
+    #[test]
+    fn greeting_overrides_steering_even_in_trial_but_never_drive() {
+        let actuation = VehicleActuation {
+            command: ActuatorCmd {
+                drive_accel_cmd: 1.0,
+                brake_decel_cmd: 0.0,
+                steer_angle_cmd: -0.1,
+            },
+            safety: sdv_core::rte::Safety::default(),
+        };
+        let greeted = demo_actuation(actuation, true, Some(0.3), true);
+        assert_eq!(greeted.command.steer_angle_cmd, 0.3);
+        assert_eq!(greeted.command.drive_accel_cmd, 0.0);
+        assert_eq!(greeted.command.brake_decel_cmd, 0.0);
+        assert_eq!(
+            demo_actuation(actuation, true, None, true).command,
+            ActuatorCmd::default()
+        );
+        assert_eq!(
+            demo_actuation(actuation, false, None, true).command,
+            actuation.command
+        );
+    }
+
+    #[test]
+    fn greeting_is_suppressed_by_estop_or_motion() {
+        let estop = VehicleActuation {
+            command: ActuatorCmd::default(),
+            safety: sdv_core::rte::Safety {
+                estop: true,
+                ..Default::default()
+            },
+        };
+        assert_eq!(
+            demo_actuation(estop, true, Some(0.3), true).command,
+            ActuatorCmd::default()
+        );
+        let normal = VehicleActuation {
+            command: ActuatorCmd {
+                drive_accel_cmd: 0.5,
+                brake_decel_cmd: 0.0,
+                steer_angle_cmd: 0.1,
+            },
+            safety: sdv_core::rte::Safety::default(),
+        };
+        assert_eq!(
+            demo_actuation(normal, false, Some(0.3), false).command,
+            normal.command
+        );
+    }
+
+    #[test]
+    fn broken_variant_is_never_healthy() {
+        let health = RuntimeHealth::new(Duration::from_secs(1), 0.02, 0.0).with_never_ready(true);
+        health.record_sample(Some(&PlatformInputs::default()));
+        health.mark_cycle();
+        assert!(!health.is_healthy());
+        let normal = RuntimeHealth::new(Duration::from_secs(1), 0.02, 0.0);
+        normal.record_sample(Some(&PlatformInputs::default()));
+        normal.mark_cycle();
+        assert!(normal.is_healthy());
+    }
+
+    #[test]
+    fn core_config_is_validated_before_start() {
+        let dir = std::env::temp_dir().join(format!(
+            "sdv-picarx-core-config-{}-{}",
+            std::process::id(),
+            NEXT_SOCKET.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir_all(&dir).unwrap();
+        let bad = dir.join("bad.json");
+        fs::write(
+            &bad,
+            r#"{"schema":1,"steering":{"max_steer_angle_rad":5.0}}"#,
+        )
+        .unwrap();
+        assert!(load_core_config(&bad).is_err());
+        let good = dir.join("good.json");
+        fs::write(
+            &good,
+            r#"{"schema":1,"steering":{"max_steer_angle_rad":0.3}}"#,
+        )
+        .unwrap();
+        let config = load_core_config(&good).unwrap();
+        assert_eq!(config.steering_params().max_steer_angle_rad, 0.3);
+        assert!(load_core_config(&dir.join("missing.json")).is_err());
+        fs::remove_dir_all(dir).unwrap();
     }
 }
