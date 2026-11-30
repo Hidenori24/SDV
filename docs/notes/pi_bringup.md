@@ -135,6 +135,7 @@ cd ~/SDV
 sudo fallocate -l 1G /srv/sdv-fota.img
 sudo mkfs.ext4 -q -L SDV_FOTA /srv/sdv-fota.img         # ファイルをフォーマットする（デバイスではない）
 sudo losetup -f --show /srv/sdv-fota.img                # /dev/loop0 などが表示される
+sudo udevadm settle                                     # ラベルの名前ができるのを待つ
 ls -l /dev/disk/by-label/SDV_FOTA                       # ../../loop0 のように、ループデバイスを指していること
 sudo install -d -o root -g root -m 0755 /var/lib/sdv-fota
 sudo install -m 0644 'deploy/systemd/var-lib-sdv\x2dfota.mount' /etc/systemd/system/
@@ -144,7 +145,7 @@ findmnt --mountpoint /var/lib/sdv-fota                  # SOURCE が /dev/loop0 
 ```
 
 - `losetup` のつなぎは、**再起動すると外れます**。そのときは mount ユニットが失敗して、FOTA の道具とサービスは止まったままになります（空のフォルダに黙って書かないための作り）。再起動のあとは `sudo losetup -f /srv/sdv-fota.img` と `sudo systemctl start 'var-lib-sdv\x2dfota.mount'` をやり直します
-- `/dev/disk/by-label/SDV_FOTA` がループデバイスでも作られるかは、実機ではまだ確かめていません（未確認）
+- 2026-12-01 の実機では、`losetup` の直後の `ls` は `No such file or directory` でした（ラベルの名前ができる前に見たため）。それでも mount ユニットは少し待ってからマウントでき、`findmnt` は `/dev/loop1` を示しました。`udevadm settle` はそのために入れています
 - 本番の形（USB メモリや SD のパーティション）に移るときは、ファイルの中身を移すのではなく、[fota-pi5-operations.md](../design/fota-pi5-operations.md) の手順で最初から作り直します
 - この先の「最初のイメージを入れる」（`sdv-fota init` と systemd のサービス）は、fota-pi5-operations.md の「Provision the first image」以降です
 

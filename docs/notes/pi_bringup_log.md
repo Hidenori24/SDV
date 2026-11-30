@@ -104,3 +104,12 @@ RESULT: OK
 - I2C: `sudo raspi-config nonint do_i2c 0` と再起動で、`/dev/i2c-1`・`/dev/i2c-11`・`/dev/i2c-13`・`/dev/i2c-14` が出た。Robot HAT のアドレスが見えるかは、`i2cdetect -y 1` で確かめる
 - `network-config` が反映されなかった原因を、上の推測のとおり確かめる
 - `sdv-picarx-discover | head` で `Broken pipe (os error 32)` が出た。パイプが閉じたときは、エラーにせず静かに終わるほうがよい（小さな改善）
+
+## 2026-12-01（続き）: 段階 1 の置き場所を、フォーマットせずに用意した
+
+- USB メモリはフォーマットせず、`/srv/sdv-fota.img`（1 GiB）を ext4（ラベル `SDV_FOTA`）にして、ループデバイスでつないだ
+- `losetup` は `/dev/loop1` を返した。直後の `ls -l /dev/disk/by-label/SDV_FOTA` は `No such file or directory`（udev がラベルの名前を作る前に見た、と見ている）
+- それでも `var-lib-sdv\x2dfota.mount` を有効にすると、`findmnt` は `/var/lib/sdv-fota` ← `/dev/loop1`（ext4、`rw,nosuid,nodev,noatime`）を示した
+- 手順書には、`ls` の前に `sudo udevadm settle` を入れた
+- 再起動するとループデバイスは外れる。そのときは `losetup` と mount ユニットの `start` をやり直す
+
