@@ -28,6 +28,13 @@ done
 
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
+# Debian 13 (trixie) enables pam_umask "usergroups": a login shell whose user and primary group share a name gets
+# umask 0002, so everything it creates is group-writable. The FOTA backend and the ECU-process coordinator refuse
+# executables and state under group/other-writable directories on purpose (UnsafeStatePath /
+# UnsafeWorkerExecutable), so the tests would fail for that reason alone. Use 0022 here; directories that were
+# already created writable (by git clone, or an earlier run) are reported in section 1.
+LOGIN_UMASK=$(umask)
+umask 022
 export CARGO_TERM_COLOR=never
 WORK=$(mktemp -d "${TMPDIR:-/tmp}/sdv-bringup.XXXXXX")
 LOG="$WORK/logs"
@@ -68,6 +75,7 @@ note "  i2c devices: $(ls /dev/i2c-* 2>/dev/null | tr '\n' ' ' || true)$([ -e /d
 note "  gpio chips : $(ls /dev/gpiochip* 2>/dev/null | tr '\n' ' ')"
 note "  rust       : $(rustc --version 2>/dev/null || echo 'NOT INSTALLED')"
 note "  cc         : $(cc --version 2>/dev/null | head -1 || echo 'NOT INSTALLED')"
+note "  umask      : $LOGIN_UMASK in the calling shell (this script uses 0022)"
 
 if [ "$ARCH" = aarch64 ] && [ "$(getconf LONG_BIT)" = 64 ]; then record PASS 0 "64-bit aarch64 system"
 elif [ "$ARCH" = aarch64 ]; then record FAIL 0 "64-bit aarch64 system" "the kernel is 64-bit but the userland is 32-bit: install the 64-bit OS"
@@ -78,6 +86,24 @@ else record INFO 0 "not a Pi ($ARCH): the checks still run, but this is not the 
 if [ -n "$GLIBC" ] && [ "$ARCH" = aarch64 ]; then
   if [ "$(printf '%s\n2.39\n' "$GLIBC" | sort -V | head -1)" = 2.39 ]; then record INFO 0 "glibc $GLIBC: the prebuilt CI binaries (sdv-aarch64-binaries) can run here"
   else record INFO 0 "glibc $GLIBC < 2.39: the prebuilt CI binaries will NOT start here; build on this machine (this script does)"; fi
+fi
+
+writable_dirs() { # group/other-writable directories: the repository's ancestors (a root-owned sticky one such as /tmp is fine) and the repository itself
+  local d=$ROOT
+  while :; do
+    find "$d" -maxdepth 0 -perm /022 ! \( -user root -perm -1000 \) 2>/dev/null
+    [ "$d" = / ] && break
+    d=$(dirname "$d")
+  done
+  find "$ROOT" -mindepth 1 -type d -perm /022 ! -name .git ! -path '*/.git/*' 2>/dev/null
+}
+WRITABLE=$(writable_dirs)
+if [ -n "$WRITABLE" ]; then
+  record FAIL 0 "directory permissions" "$(printf '%s\n' "$WRITABLE" | wc -l) group/other-writable directories; fix: chmod -R go-w $ROOT (and chmod go-w on any listed directory outside it)"
+  note "  writable   : the FOTA and ECU-process safety checks reject executables and state under these:"
+  printf '%s\n' "$WRITABLE" | head -n 5 | sed 's/^/               /'
+else
+  record PASS 0 "directory permissions"
 fi
 
 if ! command -v cargo >/dev/null || ! command -v cc >/dev/null; then
