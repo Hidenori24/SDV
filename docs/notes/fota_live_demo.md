@@ -16,6 +16,14 @@
 
 前提: Pi は [pi_bringup.md](pi_bringup.md) の段階 1（FOTA の置き場所）まで済み、較正（[tools/pi/calib](../../tools/pi/calib/README.md)）の値が `~/picarx-calib.json` にあること。PC は Rust（rustup）と Python 3 が入っていること。
 
+**較正の値を、運転用に戻しておきます。** 較正の途中では `max_forward_power: 1.0`、`minimum_duty` = `maximum_duty` にしていることがあります。そのままだと、パッドを少し押しただけで一定の強さで回ります。`tools/pi/calib/set.py` で次のようにしてから、`fota_provision.sh` を打ちます（値は例）:
+
+```sh
+tools/pi/calib/set.py motor.minimum_duty 0.3          # 回り始めた値
+tools/pi/calib/set.py motor.maximum_duty 0.5          # 机の上なら控えめに
+tools/pi/calib/set.py vehicle.max_forward_power 0.5   # 全体の上限
+```
+
 ### 1. PC（Mac / Linux）
 
 ```sh
