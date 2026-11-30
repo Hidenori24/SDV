@@ -1,0 +1,97 @@
+// Smoke tests for the live FOTA screen (web/fota-live.html). The server and the car are faked:
+// a WebSocket stub in the page records what the screen sends and lets the test play the car.
+import { test, before, after } from "node:test";
+import assert from "node:assert/strict";
+import { startServer, launchBrowser, openPage, text } from "./helpers.mjs";
+
+let server, browser;
+before(async () => { server = await startServer(); browser = await launchBrowser(); });
+after(async () => { await browser?.close(); await server?.close(); });
+
+// Replaces window.WebSocket before the page loads. Each socket records sent messages in window.__sent
+// and can be driven from the test through window.__ws.
+const FAKE_WS = `
+  window.__sent = [];
+  class FakeWebSocket {
+    constructor(url) { this.url = url; this.readyState = 0; window.__ws = this;
+      setTimeout(() => { if (window.__refuse) { this.readyState = 3; this.onclose?.({}); return; }
+        this.readyState = 1; this.onopen?.({}); }, 10); }
+    send(text) { window.__sent.push(JSON.parse(text)); }
+    close() { this.readyState = 3; this.onclose?.({}); }
+    emit(obj) { this.onmessage?.({ data: JSON.stringify(obj) }); }
+  }
+  FakeWebSocket.OPEN = 1;
+  window.WebSocket = FakeWebSocket;`;
+
+async function withPage(fn, { refuse = false } = {}) {
+  const context = await browser.newContext({ viewport: { width: 1100, height: 1500 } });
+  await context.addInitScript(`${FAKE_WS}; window.__refuse = ${refuse};`);
+  const page = await context.newPage();
+  const errors = [];
+  page.on("pageerror", (e) => errors.push(e.message));
+  page.on("console", (m) => { if (m.type() === "error" && !/favicon\.ico/.test(m.location().url ?? "")) errors.push(m.text()); });
+  await page.goto(server.url + "fota-live.html");
+  try { await fn(page); assert.deepEqual(errors, [], "no console or page errors"); } finally { await context.close(); }
+}
+
+test("fota-live shows car disconnected without server", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => document.getElementById("serverState").textContent.includes("未接続"), null, { timeout: 5000 });
+    assert.equal(await page.locator("#fw10").isDisabled(), true, "update buttons are off while nothing is connected");
+  }, { refuse: true }));
+
+test("drive pad sends only while pressed", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1);
+    await page.evaluate(() => window.__ws.emit({ type: "car", connected: true }));
+    const pad = await page.locator("#pad").boundingBox();
+    await page.mouse.move(pad.x + pad.width / 2, pad.y + pad.height * 0.2);
+    await page.mouse.down();
+    await page.waitForTimeout(300);
+    await page.mouse.up();
+    const drives = await page.evaluate(() => window.__sent.filter((m) => m.op === "drive"));
+    assert.ok(drives.length >= 5, `sent while pressed: ${drives.length}`);
+    assert.ok(drives.some((m) => m.throttle > 0.1), "upper part of the pad means forward");
+    assert.equal(drives.at(-1).throttle, 0, "letting go sends throttle 0");
+    const count = drives.length;
+    await page.waitForTimeout(300);
+    const after = await page.evaluate(() => window.__sent.filter((m) => m.op === "drive").length);
+    assert.equal(after, count, "nothing is sent after letting go");
+  }));
+
+test("an update request and the car's progress show on the timeline", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1);
+    await page.evaluate(() => {
+      window.__ws.emit({ type: "car", connected: true });
+      window.__ws.emit({ type: "status", active_version: "1.4.0", trial_version: null, driving: false, speed_estimate: 0, estop: false, config_generation: 0, updating: false });
+    });
+    await page.click("#fw11");
+    assert.deepEqual(await page.evaluate(() => window.__sent.filter((m) => m.op === "install")), [{ op: "install", variant: "1.1" }]);
+    await page.evaluate(() => {
+      window.__ws.emit({ type: "queue", busy: true });
+      window.__ws.emit({ type: "progress", step: "trial", detail: "1.5.0 を試験起動中" });
+    });
+    assert.match(await text(page, "#timeline"), /試験起動/);
+    assert.equal(await page.locator("#fw10").isDisabled(), true, "one update at a time");
+    await page.evaluate(() => window.__ws.emit({ type: "progress", step: "committed", detail: "1.5.0 に確定" }));
+    assert.match(await text(page, "#timeline"), /確定/);
+    assert.match(await text(page, "#activeVersion"), /1\.4\.0/);
+  }));
+
+test("an out-of-range steering limit is stopped before it is sent", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1 && window.__wasmReady === true, null, { timeout: 10_000 });
+    await page.evaluate(() => window.__ws.emit({ type: "car", connected: true }));
+    await page.fill("#steerDeg", "80");
+    await page.dispatchEvent("#steerDeg", "input");
+    assert.equal(await page.locator("#sendConfig").isDisabled(), true);
+    assert.match(await text(page, "#configMsg"), /範囲外/);
+    await page.fill("#steerDeg", "17");
+    await page.dispatchEvent("#steerDeg", "input");
+    assert.match(await text(page, "#configMsg"), /最小回転半径/);
+    await page.click("#sendConfig");
+    const sent = await page.evaluate(() => window.__sent.filter((m) => m.op === "config"));
+    assert.equal(sent.length, 1);
+    assert.ok(Math.abs(sent[0].max_steer_angle_rad - 17 * Math.PI / 180) < 1e-6);
+  }));
