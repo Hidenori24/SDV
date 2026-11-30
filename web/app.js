@@ -307,6 +307,35 @@ function updateHud(o) {
   if (scenario) { setSlider("thr", o[IDX.thr]); setSlider("brk", o[IDX.brk]); setSlider("str", -o[IDX.str]); }
 }
 
+// ---------- デジタルツイン（twin.js）から使う口 ----------
+// twin.js は、この画面のシミュレーションと同じ入力を Pi に送り、両方の状態を比べる（ADR-0006）。
+let twinStep = null;            // シミュレーションを 1 周期（10 ms）進めるたびに呼ぶ
+const TWIN_LOCKED = ["spd", "pause", "scn", "reset", "scnPlay"];
+window.sdvSim = {
+  ready: () => !!wasm,
+  /** 1 周期ごとに fn(状態) を呼ぶ。null で止める */
+  onStep(fn) { twinStep = fn; },
+  state(o = out()) { return { t: o[IDX.t], x: o[IDX.x], y: o[IDX.y], yaw: o[IDX.yaw], v: o[IDX.v] }; },
+  /** いまシミュレーションに与えている入力（モデルの符号: steer は左が +） */
+  input() { return { throttle: +$("thr").value, brake: +$("brk").value, steer: -Number($("str").value), estop }; },
+  /** Pi と同じ初期状態から始める: シナリオを止め、等速・再生中にして、リセットする */
+  startTwin() {
+    if (scenario) setScenarioMode(false);
+    if (paused) $("pause").click();
+    speed = 1; $("spd").value = 1; $("spdO").value = "1.0x";
+    setEstop(false);
+    resetSim();
+  },
+  /** 操作中は、時間の進み方やシナリオを変える操作を止める（ずれの比較が意味をなくすため） */
+  lock(on) { for (const id of TWIN_LOCKED) { const b = $(id); if (b) b.disabled = on; } },
+  /** 設定が既定値か（Pi のシミュレーションは既定の設定で動く） */
+  usesDefaultConfig() {
+    wasm.sdv_config_json(); const now = bufText();
+    wasm.sdv_default_config_json(); const def = bufText();
+    return JSON.stringify(JSON.parse(now)) === JSON.stringify(JSON.parse(def));
+  },
+};
+
 function frame(ts) {
   requestAnimationFrame(frame);
   const dt = last == null ? 0 : Math.min(0.1, (ts - last) / 1000);
@@ -323,6 +352,7 @@ function frame(ts) {
       const o = out();
       trail.push({ x: o[IDX.x], y: o[IDX.y] }); addPath(o[IDX.x], o[IDX.y]);
       hist.push({ t: o[IDX.t], v: o[IDX.v], steer: o[IDX.steerCmd] });
+      if (twinStep) twinStep(o);
     }
     if (stepped) syncFaults(out());
     if (trail.length > 6000) trail.splice(0, trail.length - 6000);

@@ -282,6 +282,27 @@ fn a_browser_with_the_key_drives_the_pi_simulation_and_release_stops_it() {
 }
 
 #[test]
+fn after_a_claim_the_pi_clock_waits_for_the_first_driving_request() {
+    let relay = Relay::start_with(Control::with_deadman(Duration::from_secs(30)));
+    let mut b = relay.browser(KEY);
+    b.next_of("control_status");
+    b.claim();
+    assert_eq!(b.next_of("control_status")["holder"], "you");
+    // No driving request yet: the reset state is published, but its time does not move.
+    let held = Instant::now();
+    while held.elapsed() < Duration::from_millis(300) {
+        let m = b.next_of("state");
+        assert!(m["t"].as_f64().unwrap() < 0.015, "held at the start: {m}");
+    }
+    // The first request starts the clock.
+    let last = b.drive_for(Duration::from_millis(400), 0.0, 0.0);
+    assert!(
+        last["t"].as_f64().unwrap() > 0.2,
+        "running after the first request: {last}"
+    );
+}
+
+#[test]
 fn only_one_browser_drives() {
     // A long deadman, so that only the disconnect itself can free control below.
     let relay = Relay::start_with(Control::with_deadman(Duration::from_secs(30)));
