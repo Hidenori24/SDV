@@ -112,14 +112,14 @@ UI は、同じネットワークにある端末のブラウザで開く HTML / 
 
 順番に積む。前の段階が無くても、後の段階の一部は作れる（★は車体なしで作れる）。
 
-1. **実機の FOTA の初期設定を通す**: 段階 1 の続き（`sdv-app` ユーザー、最初のイメージ、launcher のサービス、公開鍵）。手順を実機で通して、`tools/pi/` にまとめる
-2. ★ **車両アプリに「版ごとの見た目」を足す**: LED と起動時のステアの振り。ビルドの設定で版を変える。LED の GPIO を確かめる
-3. ★ **車両アプリが Config を読み、試験適用に従う**: `sdv-core` の Config / NVM / trial（#158 で入ったもの）を Pi の車両アプリから使う
-4. ★ **更新エージェント（Pi）**: サーバへの pull、MAC と鮮度の検査、FW の install と再起動、Config の検証と試験適用、進捗の送信
-5. ★ **更新サーバ**: 画面の配信、署名、パッケージの置き場、指示、進捗の中継
-6. ★ **画面（`web/fota-live.*`）**: ボタン、数字、タイムライン、A/B、`sdv-twin` のライブの状態
-7. **壊れた版で、ロールバックまで通す**: health の不合格の作り方を決める（[#162](https://github.com/Hidenori24/SDV/issues/162) と合わせる）
-8. **デモの手順書と、Zenn の記事への追記**
+1. **実機の FOTA の初期設定を通す**（[#206](https://github.com/Hidenori24/SDV/issues/206)）: 段階 1 の続き（`sdv-app` ユーザー、最初のイメージ、launcher のサービス、公開鍵）。手順を実機で通して、`tools/pi/` にまとめる
+2. ★ **車両アプリに「版ごとの見た目」を足す**（[#207](https://github.com/Hidenori24/SDV/issues/207)）: LED と起動時のステアの振り。ビルドの設定で版を変える。LED の GPIO を確かめる
+3. ★ **車両アプリが Config を読み、試験適用に従う**（[#208](https://github.com/Hidenori24/SDV/issues/208)）: `sdv-core` の Config / NVM / trial（#158 で入ったもの）を Pi の車両アプリから使う
+4. ★ **更新エージェント（Pi）**（[#209](https://github.com/Hidenori24/SDV/issues/209)）: サーバへの pull、MAC と鮮度の検査、FW の install と再起動、Config の検証と試験適用、進捗の送信
+5. ★ **更新サーバ**（[#210](https://github.com/Hidenori24/SDV/issues/210)）: 画面の配信、署名、パッケージの置き場、指示、進捗の中継
+6. ★ **画面（`web/fota-live.*`）**（[#211](https://github.com/Hidenori24/SDV/issues/211)）: ボタン、数字、タイムライン、A/B、`sdv-twin` のライブの状態
+7. **壊れた版で、ロールバックまで通す**（[#212](https://github.com/Hidenori24/SDV/issues/212)）: health の不合格の作り方を決める（[#162](https://github.com/Hidenori24/SDV/issues/162) と合わせる）
+8. **デモの手順書と、Zenn の記事への追記**（[#213](https://github.com/Hidenori24/SDV/issues/213)）
 
 関係: [#192](https://github.com/Hidenori24/SDV/issues/192)（段階 C）、[#157](https://github.com/Hidenori24/SDV/issues/157)（ブラウザのデモの実物化）、[#163](https://github.com/Hidenori24/SDV/issues/163)（配信基盤。この設計は LAN の中だけの小さな版）、[#162](https://github.com/Hidenori24/SDV/issues/162)（health の強化）、[#155](https://github.com/Hidenori24/SDV/issues/155)（MAC と鮮度）、[#160](https://github.com/Hidenori24/SDV/issues/160)（較正）。
 
