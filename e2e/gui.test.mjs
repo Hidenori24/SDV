@@ -1,7 +1,7 @@
 // Smoke tests for the browser GUI. Only what needs a real browser: the logic is covered by tests/integration.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
-import { startServer, launchBrowser, openPage, text, setSpeed } from "./helpers.mjs";
+import { startServer, launchBrowser, openPage, text, setSpeed, startTwin } from "./helpers.mjs";
 
 let server, browser;
 before(async () => { server = await startServer(); browser = await launchBrowser(); });
@@ -94,3 +94,26 @@ test("FOTA demo: drive, update while parked, drive the same course again", () =>
     await page.click("#driveAfter");
     await page.waitForFunction(() => /最大軌跡差/.test(document.getElementById("routeDelta").textContent), null, { timeout: 60_000 });
   }));
+
+test("twin panel: connects to sdv-twin (Pi side), shows its live state, and disconnects", async () => {
+  const twin = await startTwin();
+  try {
+    await withPage("", async ({ page }) => {
+      await page.locator("#twinbox summary").click();
+      // the address field keeps keys to itself: typing Space there must not toggle the simulator's E-STOP
+      await page.focus("#twinUrl");
+      await page.keyboard.press("Space");
+      assert.equal(await page.locator("#estop").getAttribute("aria-pressed"), "false");
+      await page.fill("#twinUrl", twin.url);
+      await page.click("#twinConnect");
+      await page.waitForFunction(() => /受信中/.test(document.getElementById("twinStatus").textContent), null, { timeout: 10_000 });
+      assert.match(await text(page, "#twinInfo"), /Pi の上のシミュレーション/);
+      const t0 = parseFloat(await text(page, "#tw_t"));
+      await page.waitForFunction((t) => parseFloat(document.getElementById("tw_t").textContent) > t + 0.3, t0, { timeout: 10_000 });
+      assert.match(await text(page, "#tw_safety"), /NORMAL/);
+      await page.click("#twinDisconnect");
+      await page.waitForFunction(() => /切断しました/.test(document.getElementById("twinStatus").textContent));
+      assert.equal(await page.locator("#twinConnect").isEnabled(), true);
+    });
+  } finally { await twin.close(); }
+});

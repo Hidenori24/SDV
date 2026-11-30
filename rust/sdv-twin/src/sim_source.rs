@@ -1,0 +1,62 @@
+//! State source that runs `sdv-core`'s simulation on the relay host, so the whole path from the
+//! Pi to the browser can be tried without the vehicle.
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::thread;
+use std::time::{Duration, Instant};
+
+use sdv_core::sim::Sim;
+
+use crate::protocol::StateFrame;
+use crate::Hub;
+
+const CYCLE: Duration = Duration::from_millis(10);
+/// The built-in demo scenario ends at 7 s; restart a little after the car has stopped.
+pub const LOOP_AFTER_S: f32 = 10.0;
+
+/// Ticks between published frames for a requested rate (at least 1, at most every tick).
+pub fn publish_every(rate_hz: u32) -> u64 {
+    (100 / u64::from(rate_hz.clamp(1, 100))).max(1)
+}
+
+fn new_sim() -> Sim {
+    let mut sim = Sim::new();
+    sim.set_use_scenario(true);
+    sim
+}
+
+/// Run the demo scenario in a loop in real time and publish frames to `hub` until `stop` is set.
+pub fn run(hub: &Hub, rate_hz: u32, stop: &AtomicBool) {
+    let every = publish_every(rate_hz);
+    let mut sim = new_sim();
+    let (mut tick, mut seq) = (0u64, 0u64);
+    let start = Instant::now();
+    while !stop.load(Ordering::SeqCst) {
+        let row = sim.step_10ms();
+        tick += 1;
+        if tick % every == 0 {
+            seq += 1;
+            hub.publish(StateFrame::from_row(seq, tick, &row).to_json());
+        }
+        if row.state.t >= LOOP_AFTER_S {
+            sim = new_sim();
+        }
+        // Absolute schedule: a late cycle does not shift the following ones.
+        let next = start + CYCLE * u32::try_from(tick).unwrap_or(u32::MAX);
+        if let Some(wait) = next.checked_duration_since(Instant::now()) {
+            thread::sleep(wait);
+        }
+    }
+}
+
+/// Start [`run`] on its own thread.
+pub fn spawn(
+    hub: Arc<Hub>,
+    rate_hz: u32,
+    stop: Arc<AtomicBool>,
+) -> std::io::Result<thread::JoinHandle<()>> {
+    thread::Builder::new()
+        .name("sdv-twin-sim".into())
+        .spawn(move || run(&hub, rate_hz, &stop))
+}

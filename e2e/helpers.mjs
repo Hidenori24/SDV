@@ -1,6 +1,7 @@
 // Shared by the end-to-end tests: a static server for web/ and a browser.
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
+import { spawn } from "node:child_process";
 import { readFile, access } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 import { extname, join, normalize } from "node:path";
@@ -48,3 +49,28 @@ export const text = async (page, selector) => (await page.locator(selector).inne
 
 /** Playback speed of the simulator (the slider), to keep the tests short. */
 export const setSpeed = (page, speed) => page.evaluate((v) => { const s = document.getElementById("spd"); s.value = v; s.dispatchEvent(new Event("input")); }, speed);
+
+const TWIN = fileURLToPath(new URL("../rust/sdv-twin/target/debug/sdv-twin", import.meta.url));
+
+/** Start the Pi-side relay (sdv-twin, simulation source) on a free local port. Build it first: cargo build --manifest-path rust/sdv-twin/Cargo.toml */
+export async function startTwin() {
+  const bin = process.env.SDV_TWIN_BIN ?? TWIN;
+  await access(bin).catch(() => {
+    throw new Error(`${bin} is missing: build it (cargo build --manifest-path rust/sdv-twin/Cargo.toml)`);
+  });
+  const child = spawn(bin, ["--source", "sim", "--listen", "127.0.0.1:0", "--rate-hz", "20"], { stdio: ["ignore", "pipe", "inherit"] });
+  const url = await new Promise((resolve, reject) => {
+    let out = "";
+    const timer = setTimeout(() => reject(new Error("sdv-twin did not report its address: " + out)), 10_000);
+    child.stdout.on("data", (d) => {
+      out += d;
+      const m = /listening on (ws:\/\/\S+)/.exec(out);
+      if (m) { clearTimeout(timer); resolve(m[1]); }
+    });
+    child.on("exit", (code) => { clearTimeout(timer); reject(new Error(`sdv-twin exited (${code}): ${out}`)); });
+  });
+  return {
+    url,
+    close: () => new Promise((resolve) => { if (child.exitCode !== null) resolve(); else { child.once("exit", resolve); child.kill(); } }),
+  };
+}
