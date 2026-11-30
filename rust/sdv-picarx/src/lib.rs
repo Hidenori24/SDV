@@ -1,5 +1,6 @@
 //! PiCar-X actuator mapping. Concrete Robot HAT device access is supplied by `RobotHat`.
 
+pub mod demo;
 #[cfg(target_os = "linux")]
 pub mod ecu_process_coordinator;
 #[cfg(target_os = "linux")]
