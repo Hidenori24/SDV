@@ -27,7 +27,9 @@
    - `rfkill list` は Wi-Fi・Bluetooth とも `Soft blocked: no`（止められてはいない）
    - `network-config` の中身は、テザリングの名前・パスワードと一致していた。字下げも正しかった
    - `sudo nmcli dev wifi connect <SSID> password <パスワード>` で、すぐにつながった
-   - **反映されなかった原因は未解明**（`cloud-init status --long` と `/var/log/cloud-init.log` をまだ見ていない）
+   - `cloud-init status --long` は `degraded done`。警告は `Could not find module named cc_netplan_nm_patch` の 1 つだけ
+   - `/var/log/cloud-init.log` では、`network-config` の Wi-Fi の設定は読まれていた。`renderer: NetworkManager` と書いたが、cloud-init は優先順位で `netplan` を選び、`netplan generate` を実行していた（`Selected renderer 'netplan' from priority list: ['netplan', 'network-manager']`）
+   - **原因は推測**: Raspberry Pi OS の設定が呼ぶ `cc_netplan_nm_patch`（netplan の出力を NetworkManager 向けに直す処理と見ている）が見つからず、NetworkManager から使える接続ができなかった。未確認。`/etc/netplan/` と `/run/NetworkManager/system-connections/` の中身を見て確かめる
 3. **SSH**: Mac から `ssh <ユーザー>@sdv-pi.local` で入れた（`.local` の名前で引けた）
 4. **道具を入れる**: `apt install git build-essential curl tmux`、rustup で Rust を入れ、`git clone`
 5. **I2C が有効になっていない**: `user-data` に `rpi:` → `i2c: true`（`interfaces:` を挟まない形）と書いたが、`/dev/i2c-*` が無い。cloud-init の資料の例は `rpi:` → `interfaces:` → `i2c: true` の形（推測: 書き方の違いで無視された）
@@ -99,5 +101,6 @@ RESULT: OK
 
 ### 次にやること
 
-- `sudo raspi-config nonint do_i2c 0` で I2C を有効にして再起動し、`sdv-picarx-discover` で Robot HAT が I2C で見えるかを見る
-- `network-config` が反映されなかった原因を、`cloud-init status --long` と `/var/log/cloud-init.log` で調べる
+- I2C: `sudo raspi-config nonint do_i2c 0` と再起動で、`/dev/i2c-1`・`/dev/i2c-11`・`/dev/i2c-13`・`/dev/i2c-14` が出た。Robot HAT のアドレスが見えるかは、`i2cdetect -y 1` で確かめる
+- `network-config` が反映されなかった原因を、上の推測のとおり確かめる
+- `sdv-picarx-discover | head` で `Broken pipe (os error 32)` が出た。パイプが閉じたときは、エラーにせず静かに終わるほうがよい（小さな改善）
