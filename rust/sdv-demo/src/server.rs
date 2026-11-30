@@ -1,0 +1,224 @@
+//! The update server's decisions, kept apart from its sockets so they can be tested.
+
+use std::time::{Duration, Instant};
+
+/// What the screen may ask for. Nothing else reaches the signer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Variant {
+    V1_0,
+    V1_1,
+    Broken,
+    /// v1.1, signed, then one byte changed: the car must refuse it.
+    Tampered,
+}
+
+impl Variant {
+    pub fn parse(text: &str) -> Option<Variant> {
+        match text {
+            "1.0" => Some(Variant::V1_0),
+            "1.1" => Some(Variant::V1_1),
+            "broken" => Some(Variant::Broken),
+            "tampered" => Some(Variant::Tampered),
+            _ => None,
+        }
+    }
+
+    /// File in the server's `images_dir`, built on the Pi with `SDV_DEMO_VARIANT`.
+    pub fn image_name(self) -> &'static str {
+        match self {
+            Variant::V1_0 => "sdv-picarx-1.0",
+            Variant::V1_1 | Variant::Tampered => "sdv-picarx-1.1",
+            Variant::Broken => "sdv-picarx-broken",
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Variant::V1_0 => "v1.0（ゆっくり点滅・振り 1 回）",
+            Variant::V1_1 => "v1.1（速い点滅・振り 2 回）",
+            Variant::Broken => "壊れた版（health に合格しない）",
+            Variant::Tampered => "改ざんした更新（署名のあとに 1 バイト変更）",
+        }
+    }
+}
+
+/// FOTA versions only go up (the car refuses a downgrade), so every install gets `1.<n>.0` with
+/// `n` above both the car's active version and anything issued before.
+#[derive(Default)]
+pub struct VersionCounter {
+    last_issued: u32,
+}
+
+impl VersionCounter {
+    pub fn next(&mut self, car_active: Option<&str>) -> String {
+        let active_minor = car_active
+            .and_then(|version| version.split('.').nth(1))
+            .and_then(|minor| minor.parse::<u32>().ok())
+            .unwrap_or(0);
+        self.last_issued = self.last_issued.max(active_minor) + 1;
+        format!("1.{}.0", self.last_issued)
+    }
+}
+
+/// One update at a time. A car that never answers releases the gate after `timeout`.
+pub struct UpdateGate {
+    timeout: Duration,
+    started: Option<Instant>,
+}
+
+impl UpdateGate {
+    pub fn new(timeout: Duration) -> Self {
+        Self {
+            timeout,
+            started: None,
+        }
+    }
+
+    pub fn try_begin(&mut self, now: Instant) -> bool {
+        match self.started {
+            Some(at) if now.duration_since(at) < self.timeout => false,
+            _ => {
+                self.started = Some(now);
+                true
+            }
+        }
+    }
+
+    pub fn finish(&mut self) {
+        self.started = None;
+    }
+
+    pub fn busy(&self, now: Instant) -> bool {
+        self.started
+            .is_some_and(|at| now.duration_since(at) < self.timeout)
+    }
+}
+
+/// The Config the screen's number becomes (ADR-0003, schema 1). Checked with the car's own rules.
+pub fn config_for_steer(max_steer_angle_rad: f32) -> Result<String, String> {
+    if !max_steer_angle_rad.is_finite() {
+        return Err("数字ではありません".into());
+    }
+    let json = serde_json::json!({
+        "schema": 1,
+        "steering": {"max_steer_angle_rad": max_steer_angle_rad},
+    })
+    .to_string();
+    match sdv_core::config::parse(&json) {
+        Ok(_) => Ok(json),
+        Err(errors) => Err(errors
+            .iter()
+            .map(|e| format!("{}: {}", e.path, e.reason))
+            .collect::<Vec<_>>()
+            .join("; ")),
+    }
+}
+
+/// Change the last byte (inside the signed image), so the signature no longer matches.
+pub fn tamper(package: &[u8]) -> Vec<u8> {
+    let mut out = package.to_vec();
+    if let Some(last) = out.last_mut() {
+        *last ^= 0x01;
+    }
+    out
+}
+
+/// Drive commands to the car at most once per `interval`, whatever the screen sends.
+pub struct DriveLimiter {
+    interval: Duration,
+    last: Option<Instant>,
+}
+
+impl DriveLimiter {
+    pub fn new(interval: Duration) -> Self {
+        Self {
+            interval,
+            last: None,
+        }
+    }
+
+    pub fn allow(&mut self, now: Instant) -> bool {
+        match self.last {
+            Some(at) if now.duration_since(at) < self.interval => false,
+            _ => {
+                self.last = Some(now);
+                true
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    #[test]
+    fn next_version_increases_from_car_status() {
+        let mut versions = VersionCounter::default();
+        assert_eq!(versions.next(Some("1.4.0")), "1.5.0");
+        assert_eq!(
+            versions.next(Some("1.4.0")),
+            "1.6.0",
+            "never reuse an issued version"
+        );
+        assert_eq!(versions.next(Some("1.9.0")), "1.10.0");
+        assert_eq!(versions.next(None), "1.11.0");
+        assert_eq!(VersionCounter::default().next(Some("unknown")), "1.1.0");
+    }
+
+    #[test]
+    fn only_one_update_at_a_time() {
+        let t0 = Instant::now();
+        let mut gate = UpdateGate::new(Duration::from_secs(60));
+        assert!(gate.try_begin(t0));
+        assert!(!gate.try_begin(t0 + Duration::from_secs(1)));
+        gate.finish();
+        assert!(gate.try_begin(t0 + Duration::from_secs(2)));
+        assert!(
+            gate.try_begin(t0 + Duration::from_secs(63)),
+            "a lost car must not block forever"
+        );
+    }
+
+    #[test]
+    fn config_out_of_range_is_rejected() {
+        assert!(config_for_steer(5.0).is_err());
+        assert!(config_for_steer(f32::NAN).is_err());
+        let json = config_for_steer(0.3).unwrap();
+        let config = sdv_core::config::parse(&json).unwrap();
+        assert_eq!(config.steering_params().max_steer_angle_rad, 0.3);
+    }
+
+    #[test]
+    fn tampered_package_differs_after_signing() {
+        let original = vec![1u8, 2, 3, 4];
+        let tampered = tamper(&original);
+        assert_eq!(tampered.len(), original.len());
+        assert_ne!(tampered, original);
+        assert_eq!(&tampered[..3], &original[..3], "only the last byte changes");
+    }
+
+    #[test]
+    fn drive_rate_limit_drops_excess() {
+        let t0 = Instant::now();
+        let mut limiter = DriveLimiter::new(Duration::from_millis(20));
+        let sent = (0..100)
+            .filter(|i| limiter.allow(t0 + Duration::from_millis(*i * 10)))
+            .count();
+        assert_eq!(sent, 50);
+    }
+
+    #[test]
+    fn variants_map_to_image_files() {
+        assert_eq!(
+            Variant::parse("1.0").map(Variant::image_name),
+            Some("sdv-picarx-1.0")
+        );
+        assert_eq!(
+            Variant::parse("tampered").map(Variant::image_name),
+            Some("sdv-picarx-1.1")
+        );
+        assert_eq!(Variant::parse("../etc/passwd"), None);
+    }
+}
