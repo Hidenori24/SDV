@@ -4,3 +4,4 @@
 //! command to the car carries an HMAC and an increasing counter (`protocol`).
 
 pub mod protocol;
+pub mod relay;
