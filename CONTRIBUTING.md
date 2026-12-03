@@ -40,6 +40,18 @@ cp logs/latest.csv rust/sdv-core/tests/golden/cpp_latest.csv
 
 故障注入ログの golden（`cpp_stall_*.csv`）の再生成コマンドは `rust/sdv-core/tests/golden/README.md` を参照。
 
+### Model の式を変えるとき（C++ と Rust の共有テストベクタ）
+
+Model 層（Engine / Brake / Steering の式、車両の 1 ステップ、タイヤの限界、Watchdog の判定）は C++（`src/model/*.h`）と Rust（`rust/sdv-core/src/model.rs`・`config.rs`）の両方にあります。基準ログは「デモ走行 + 故障注入 3 パターン」の挙動しか見ないので、**基準の走行で効かない式（例: タイヤの限界）は、片方だけ変えても基準ログが通ってしまいます**。そこで、関数ごとの「入力 → 期待値」を `tests/vectors/model.json` にまとめ、**C++（`tests/test_model_vectors.cpp`）と Rust（`rust/sdv-core/tests/model_vectors.rs`）の両方が同じファイルで確かめます**（#183、ADR-0004 案 E）。
+
+- 期待値は `tools/vectors/gen_model_vectors.py`（式をそのまま書いた、3 つ目の実装）が作ります。**手で編集しません**
+- **式を変えるときは、C++ と Rust を同じ PR で変え、`gen_model_vectors.py` の式も同じように変えて、再生成します**
+  ```
+  python3 tools/vectors/gen_model_vectors.py
+  ```
+- 境界（臨界速度の前後、静止、飽和、E-Stop、`dt` が 0 以下、タイムアウトちょうど）を足すときも、このスクリプトに足します
+- 許容誤差は絶対 1e-5 + 相対 1e-5（f32 と、スクリプトの f64 の差を吸収する分）
+
 ## CI とPRのOK条件
 
 `.github/workflows/ci.yml`（PRと `main` への push で実行）:

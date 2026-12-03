@@ -41,6 +41,14 @@ FetchContent_Declare(
 )
 FetchContent_MakeAvailable(Catch2)
 
+# Test-only: read the shared Model test vectors (tests/vectors/model.json, issue #183)
+FetchContent_Declare(
+  json
+  URL https://github.com/nlohmann/json/releases/download/v3.11.3/json.tar.xz
+  URL_HASH SHA256=d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d
+)
+FetchContent_MakeAvailable(json)
+
 add_executable(unit_tests
   tests/test_engine_model.cpp
   tests/test_vehicle_dynamics_model.cpp
@@ -52,6 +60,7 @@ add_executable(unit_tests
   tests/test_safety_swc.cpp
   tests/test_vehicledynamics_swc.cpp
   tests/test_safety_logic.cpp
+  tests/test_model_vectors.cpp
   tests/test_watchdog_integration.cpp
   src/swc/engine_swc.cpp
   src/swc/brake_swc.cpp
@@ -65,6 +74,7 @@ add_executable(unit_tests
 )
 
 target_include_directories(unit_tests PRIVATE src)
-target_link_libraries(unit_tests PRIVATE Catch2::Catch2WithMain)
+target_link_libraries(unit_tests PRIVATE Catch2::Catch2WithMain nlohmann_json::nlohmann_json)
+target_compile_definitions(unit_tests PRIVATE SDV_VECTORS_DIR="${CMAKE_SOURCE_DIR}/tests/vectors")
 
 add_test(NAME unit_tests COMMAND unit_tests)
