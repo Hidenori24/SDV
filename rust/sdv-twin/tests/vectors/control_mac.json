@@ -1,0 +1,44 @@
+{
+  "_comment": "Known-answer vectors for the sdv-twin control MAC (ADR-0006). Generated with Python hmac/hashlib; Rust (tests/control.rs) and the browser (e2e) must reproduce them.",
+  "key": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+  "nonce": "a0a1a2a3a4a5a6a7a8a9aaabacadaeaf",
+  "session_key": "2e4ff7749883ba484272f9b9119d2e2cb45756fd399a658cdf3bf06f6921de54",
+  "messages": [
+    {
+      "type": "claim",
+      "data_id": 21505,
+      "seq": 1,
+      "payload": "",
+      "tag": "7afcdea6c05cd45c"
+    },
+    {
+      "type": "drive",
+      "data_id": 21506,
+      "seq": 2,
+      "throttle": 0.5,
+      "brake": 0.0,
+      "steer": -0.25,
+      "estop": false,
+      "payload": "3f00000000000000be80000000",
+      "tag": "52f951037e75d2d9"
+    },
+    {
+      "type": "drive",
+      "data_id": 21506,
+      "seq": 3,
+      "throttle": 0.0,
+      "brake": 1.0,
+      "steer": 0.1,
+      "estop": true,
+      "payload": "000000003f8000003dcccccd01",
+      "tag": "ecd9c76ef924f4e6"
+    },
+    {
+      "type": "release",
+      "data_id": 21507,
+      "seq": 4,
+      "payload": "",
+      "tag": "66a2bad016e37232"
+    }
+  ]
+}

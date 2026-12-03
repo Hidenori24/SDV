@@ -50,7 +50,7 @@ fn viewer_gets_hello_then_live_simulation_state() {
     let hub = Hub::new();
     let server = start(&hub);
     let stop = Arc::new(AtomicBool::new(false));
-    let sim = sim_source::spawn(hub.clone(), 50, stop.clone()).unwrap();
+    let sim = sim_source::spawn(hub.clone(), 50, stop.clone(), None).unwrap();
 
     let mut ws = connect(&server);
     let hello = next_json(&mut ws);

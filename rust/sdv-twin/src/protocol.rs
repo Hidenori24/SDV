@@ -74,6 +74,14 @@ pub struct StateFrame {
     /// Only from the vehicle source: what the host saw while applying the command.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub host: Option<HostView>,
+    /// Only while a browser drives (ADR-0006): the `seq` of the driving request used.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub control: Option<ControlView>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize)]
+pub struct ControlView {
+    pub seq: u32,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -165,6 +173,7 @@ impl StateFrame {
                 system_state: system_state_name(row.safety.system_state),
             },
             host: None,
+            control: None,
         }
     }
 
@@ -206,10 +215,44 @@ impl StateFrame {
                 estop_input: telemetry.estop_input,
                 apply_ok: telemetry.apply_ok,
             }),
+            control: None,
         }
+    }
+
+    /// Record which driving request (if any) produced this state.
+    pub fn with_control_seq(mut self, seq: Option<u32>) -> Self {
+        self.control = seq.map(|seq| ControlView { seq });
+        self
     }
 
     pub fn to_json(&self) -> String {
         serde_json::to_string(self).expect("state frame serializes")
     }
+}
+
+/// The `hello` of one connection when driving is enabled: `read_only` false, plus this
+/// connection's nonce and the deadman time (ADR-0006).
+pub fn hello_with_control(hello: &str, nonce: &[u8], deadman: std::time::Duration) -> String {
+    let mut value: serde_json::Value = serde_json::from_str(hello).expect("hello is JSON");
+    value["read_only"] = false.into();
+    value["control"] = serde_json::json!({
+        "nonce": crate::control::encode_hex(nonce),
+        "deadman_ms": deadman.as_millis() as u64,
+    });
+    value.to_string()
+}
+
+/// Who holds control, for one connection. `reason` says what just happened, if anything
+/// (`claimed`, `busy`, `released`).
+pub fn control_status(holder: crate::control::Holder, reason: Option<&str>) -> String {
+    let mut value = serde_json::json!({"type": "control_status", "holder": holder.name()});
+    if let Some(reason) = reason {
+        value["reason"] = reason.into();
+    }
+    value.to_string()
+}
+
+/// A driving request that was not accepted (`bad_tag`, `stale`, `invalid`).
+pub fn control_error(reason: &str) -> String {
+    serde_json::json!({"type": "control_error", "reason": reason}).to_string()
 }
