@@ -7,7 +7,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sdv_core::rte::DriverInput;
-use sdv_core::sim::Sim;
+use sdv_core::sim::{Row, Sim};
 
 use crate::control::{Control, Input};
 use crate::protocol::StateFrame;
@@ -35,13 +35,18 @@ pub fn run(hub: &Hub, rate_hz: u32, stop: &AtomicBool) {
 
 /// Like [`run`], but a browser holding control (ADR-0006) drives the simulation:
 /// - until the first claim, the demo scenario loops as in [`run`];
-/// - every claim resets the simulation, so the browser's and this one start from the same state;
+/// - every claim resets the simulation, so the browser's and this one start from the same state,
+///   and holds it at t = 0 until the holder's first driving request: the browser starts its clock
+///   when it sends that request, so each later request lands at about the same simulated time on
+///   both sides (only the link's jitter remains, not the claim's round trip);
 /// - while the holder's latest request is fresh, it is the driver input (and E-stop request);
 /// - otherwise (released, disconnected, deadman) the input is zero and E-stop is requested.
 pub fn run_with_control(hub: &Hub, rate_hz: u32, stop: &AtomicBool, control: Option<&Control>) {
     let every = publish_every(rate_hz);
     let mut sim = new_sim();
     let (mut tick, mut seq, mut epoch) = (0u64, 0u64, 0u64);
+    // After a claim, the reset state is held (not stepped) until the first driving request.
+    let mut held: Option<Row> = None;
     let start = Instant::now();
     while !stop.load(Ordering::SeqCst) {
         let (input, claim_epoch) =
@@ -49,6 +54,10 @@ pub fn run_with_control(hub: &Hub, rate_hz: u32, stop: &AtomicBool, control: Opt
         if claim_epoch != epoch {
             epoch = claim_epoch;
             sim = Sim::new(); // driven from now on: no scenario
+            held = Some(sim.step_10ms());
+        }
+        if matches!(input, Input::Active { .. }) {
+            held = None;
         }
         let used = match input {
             Input::Unclaimed => None,
@@ -67,7 +76,10 @@ pub fn run_with_control(hub: &Hub, rate_hz: u32, stop: &AtomicBool, control: Opt
                 None
             }
         };
-        let row = sim.step_10ms();
+        let row = match held {
+            Some(row) => row, // t stays at the start until the browser drives
+            None => sim.step_10ms(),
+        };
         tick += 1;
         if tick % every == 0 {
             seq += 1;

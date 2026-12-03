@@ -2,7 +2,8 @@
 import { chromium } from "playwright-core";
 import { createServer } from "node:http";
 import { spawn } from "node:child_process";
-import { readFile, access } from "node:fs/promises";
+import { readFile, access, mkdtemp, writeFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { fileURLToPath } from "node:url";
 import { extname, join, normalize } from "node:path";
 
@@ -53,12 +54,21 @@ export const setSpeed = (page, speed) => page.evaluate((v) => { const s = docume
 const TWIN = fileURLToPath(new URL("../rust/sdv-twin/target/debug/sdv-twin", import.meta.url));
 
 /** Start the Pi-side relay (sdv-twin, simulation source) on a free local port. Build it first: cargo build --manifest-path rust/sdv-twin/Cargo.toml */
-export async function startTwin() {
+export async function startTwin({ controlKey } = {}) {
   const bin = process.env.SDV_TWIN_BIN ?? TWIN;
   await access(bin).catch(() => {
     throw new Error(`${bin} is missing: build it (cargo build --manifest-path rust/sdv-twin/Cargo.toml)`);
   });
-  const child = spawn(bin, ["--source", "sim", "--listen", "127.0.0.1:0", "--rate-hz", "20"], { stdio: ["ignore", "pipe", "inherit"] });
+  const args = ["--source", "sim", "--listen", "127.0.0.1:0", "--rate-hz", "20"];
+  let keyDir = null;
+  if (controlKey) {
+    // The relay refuses a key file that others can read (mode 0600 only).
+    keyDir = await mkdtemp(join(tmpdir(), "sdv-twin-e2e-"));
+    const keyFile = join(keyDir, "control.key");
+    await writeFile(keyFile, controlKey + "\n", { mode: 0o600 });
+    args.push("--control-key", keyFile);
+  }
+  const child = spawn(bin, args, { stdio: ["ignore", "pipe", "inherit"] });
   const url = await new Promise((resolve, reject) => {
     let out = "";
     const timer = setTimeout(() => reject(new Error("sdv-twin did not report its address: " + out)), 10_000);
@@ -71,6 +81,9 @@ export async function startTwin() {
   });
   return {
     url,
-    close: () => new Promise((resolve) => { if (child.exitCode !== null) resolve(); else { child.once("exit", resolve); child.kill(); } }),
+    close: async () => {
+      await new Promise((resolve) => { if (child.exitCode !== null) resolve(); else { child.once("exit", resolve); child.kill(); } });
+      if (keyDir) await rm(keyDir, { recursive: true, force: true });
+    },
   };
 }

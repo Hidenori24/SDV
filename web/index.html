@@ -111,6 +111,9 @@ h2{font-size:13px;margin:0 0 4px;color:var(--sub);font-weight:600}
 #twinbox input[type=text]:disabled,#twinbox button:disabled{opacity:.5;cursor:default}
 #twinbox .stats{margin-top:8px}#twinbox .stats .wide{grid-column:1/-1}#twinbox .stats div[hidden]{display:none}
 #twinbox dd.bad{color:var(--danger);font-weight:700}
+#twinbox input[type=password]{background:var(--bg);color:var(--ink);border:1px solid var(--line);border-radius:6px;padding:4px 6px;font:12px ui-monospace,SFMono-Regular,Menlo,Consolas,monospace}
+#twinbox .twinmap{display:block;width:100%;height:140px;margin-top:8px;border:1px solid var(--line);border-radius:6px;background:var(--bg)}
+#twinbox .sw{display:inline-block;width:14px;height:3px;vertical-align:middle;margin:0 4px 0 8px}#twinbox .sw.pc{background:var(--accent);height:4px}#twinbox .sw.pi{background:var(--warn)}
 #err{display:none;color:var(--danger);padding:0 16px}
 </style>
 </head>
@@ -211,13 +214,21 @@ h2{font-size:13px;margin:0 0 4px;color:var(--sub);font-weight:600}
       <p class="hint">入力は「until_s までのステップ」、その後は after。events は時刻（シミュレーション時間）で1回発火します（stall / resume / estop / estop_release / bus_down / bus_up / vcu_stall / vcu_resume）。同じシナリオなら毎回同じ走りになります。</p>
     </details>
     <details id="twinbox" class="cfg">
-      <summary>実機（Pi）の状態を見る（読み取り専用）</summary>
-      <p class="hint">Pi で <code>sdv-twin</code>（<code>--source sim</code> または <code>--source vehicle</code>、<code>--listen 0.0.0.0:8765</code>）を動かし、同じ Wi-Fi の PC から接続します。この画面からは Pi に何も送りません。手順: <code>rust/sdv-twin/README.md</code></p>
+      <summary>実機（Pi）の状態を見る・操作して比べる</summary>
+      <p class="hint">Pi で <code>sdv-twin</code>（<code>--source sim</code> または <code>--source vehicle</code>、<code>--listen 0.0.0.0:8765</code>）を動かし、同じ Wi-Fi の PC から接続します。Pi を <code>--control-key</code> 付きで起動したときだけ、鍵を入れて操作できます（Pi のシミュレーションだけ。実機のモーターには届きません）。手順: <code>rust/sdv-twin/README.md</code></p>
       <p id="twinHttps" class="msg err" hidden>この画面は https で開かれているため、Pi（ws://）にはつながりません。リポジトリの web/ を PC で配信して（例: <code>python3 -m http.server 8080</code>）、http://localhost:8080/ で開いてください。</p>
       <div class="row"><label for="twinUrl" style="width:auto">接続先</label><input id="twinUrl" type="text" spellcheck="false" autocomplete="off" style="flex:1;min-width:0" aria-label="sdv-twin のアドレス"></div>
       <div class="btns"><button id="twinConnect" class="primary">接続</button><button id="twinDisconnect" disabled>切断</button></div>
       <div id="twinStatus" class="msg" role="status" aria-live="polite">未接続</div>
       <div id="twinInfo" class="hint"></div>
+      <div id="twinCtlBox" hidden>
+        <div class="row"><label for="twinKey" style="width:auto">鍵</label><input id="twinKey" type="password" spellcheck="false" autocomplete="off" style="flex:1;min-width:0" placeholder="Pi の --control-key のファイルの中身（16 進 64 文字）" aria-label="操作の鍵"></div>
+        <div class="row" style="margin:0"><label style="width:auto;font-size:12px"><input id="twinRemember" type="checkbox"> この PC に記憶する（既定はタブを閉じるまで）</label></div>
+        <div class="btns"><button id="twinClaim" class="primary">操作を取る</button><button id="twinRelease" disabled>操作を離す</button></div>
+        <div id="twinCtl" class="msg" role="status" aria-live="polite"></div>
+        <p id="twinCfgWarn" class="msg err" hidden>この画面の設定（Config）が既定値と違います。Pi のシミュレーションは既定値で動くので、ずれが出ます。</p>
+        <p class="hint">操作を取ると、この画面と Pi の両方のシミュレーションをリセットし、この画面の入力（スライダー・キー・E-STOP）を 20 ms ごとに Pi にも送ります。送るのが 200 ms 止まると Pi は止まります。</p>
+      </div>
       <dl class="stats">
         <div><dt>t [s]</dt><dd id="tw_t">-</dd></div><div><dt>v [m/s]</dt><dd id="tw_v">-</dd></div>
         <div><dt>x [m]</dt><dd id="tw_x">-</dd></div><div><dt>y [m]</dt><dd id="tw_y">-</dd></div>
@@ -226,7 +237,11 @@ h2{font-size:13px;margin:0 0 4px;color:var(--sub);font-weight:600}
         <div class="wide"><dt>Safety</dt><dd id="tw_safety">-</dd></div>
         <div class="wide" hidden><dt>実機の出力</dt><dd id="tw_host">-</dd></div>
         <div class="wide"><dt>受信</dt><dd id="tw_rate">-</dd></div>
+        <div class="wide"><dt>ずれ（同じ時刻の位置）</dt><dd id="tw_div">-</dd></div>
+        <div class="wide"><dt>遅れ（送ってから Pi の状態に出るまで）</dt><dd id="tw_lat">-</dd></div>
       </dl>
+      <canvas id="twinMap" class="twinmap" aria-label="この画面（太線）と Pi（細線）の軌跡"></canvas>
+      <div class="hint"><span class="sw pc"></span>この画面 <span class="sw pi"></span>Pi</div>
     </details>
     <h2>状態量</h2>
     <dl class="stats">

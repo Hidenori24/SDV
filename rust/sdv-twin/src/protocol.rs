@@ -98,7 +98,7 @@ pub struct Input {
     pub throttle: f32,
     /// 0..1
     pub brake: f32,
-    /// -1..1, positive to the right (driver's view)
+    /// -1..1, positive to the left (the model's sign; the page's slider is the opposite)
     pub steer: f32,
 }
 

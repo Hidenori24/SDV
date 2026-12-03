@@ -1,6 +1,7 @@
 // Smoke tests for the browser GUI. Only what needs a real browser: the logic is covered by tests/integration.
 import { test, before, after } from "node:test";
 import assert from "node:assert/strict";
+import { readFile } from "node:fs/promises";
 import { startServer, launchBrowser, openPage, text, setSpeed, startTwin } from "./helpers.mjs";
 
 let server, browser;
@@ -114,6 +115,78 @@ test("twin panel: connects to sdv-twin (Pi side), shows its live state, and disc
       await page.click("#twinDisconnect");
       await page.waitForFunction(() => /切断しました/.test(document.getElementById("twinStatus").textContent));
       assert.equal(await page.locator("#twinConnect").isEnabled(), true);
+    });
+  } finally { await twin.close(); }
+});
+
+test("twin MAC: the page computes the same session key and tags as the Python reference vectors", () =>
+  withPage("", async ({ page }) => {
+    const vectors = JSON.parse(await readFile(new URL("../rust/sdv-twin/tests/vectors/control_mac.json", import.meta.url), "utf8"));
+    const got = await page.evaluate(async (v) => {
+      const c = window.sdvTwinCrypto;
+      const session = await c.sessionKey(v.key, v.nonce);
+      const tags = [];
+      for (const m of v.messages) {
+        const payload = m.type === "drive" ? c.drivePayload(m) : new Uint8Array(0);
+        tags.push({ payload: c.bytesToHex(payload), tag: await c.tag(session, m.data_id, m.seq, payload) });
+      }
+      // a centred slider gives steer -0: it must be sent as +0 (JSON cannot carry the sign of zero)
+      const zero = c.bytesToHex(c.drivePayload(c.driveFields({ throttle: 0, brake: 0, steer: -0, estop: false })));
+      return { session: c.bytesToHex(session.raw), tags, zero };
+    }, vectors);
+    assert.equal(got.zero, "00".repeat(13));
+    assert.equal(got.session, vectors.session_key);
+    assert.deepEqual(got.tags, vectors.messages.map((m) => ({ payload: m.payload, tag: m.tag })));
+  }));
+
+test("twin driving: a wrong key is refused; with the key, the PC and Pi simulations follow the same input and stay together", async () => {
+  const key = "5a".repeat(32);
+  const twin = await startTwin({ controlKey: key });
+  try {
+    await withPage("", async ({ page }) => {
+      await page.locator("#twinbox summary").click();
+      await page.fill("#twinUrl", twin.url);
+      await page.click("#twinConnect");
+      await page.locator("#twinCtlBox").waitFor({ state: "visible" });
+
+      await page.fill("#twinKey", "a5".repeat(32));
+      await page.click("#twinClaim");
+      await page.waitForFunction(() => /鍵が違う/.test(document.getElementById("twinCtl").textContent));
+      assert.equal(await page.locator("#spd").isEnabled(), true, "not driving");
+
+      await page.fill("#twinKey", key);
+      await page.click("#twinClaim");
+      await page.waitForFunction(() => /操作中/.test(document.getElementById("twinCtl").textContent), null, { timeout: 10_000 });
+      assert.equal(await page.locator("#spd").isEnabled(), false, "speed is locked while driving");
+      await page.evaluate(() => {
+        for (const [id, v] of [["thr", 0.5], ["str", 0.3]]) { const s = document.getElementById(id); s.value = v; s.dispatchEvent(new Event("input")); }
+      });
+      // Pi follows: frames made from this page's input arrive, and it moves (the display may still show
+      // the Pi's demo from before the claim for a moment, so wait for the input first)
+      await page.waitForFunction(() => document.getElementById("tw_in").textContent === "0.50 / 0.00 / -0.30", null, { timeout: 10_000 });
+      await page.waitForFunction(() => parseFloat(document.getElementById("tw_v").textContent) > 0.5, null, { timeout: 10_000 });
+      assert.doesNotMatch(await text(page, "#twinCtl"), /受け付けませんでした/, "every request was accepted");
+      await page.waitForTimeout(1500);
+      const div = await text(page, "#tw_div");
+      const max = parseFloat(/最大 ([\d.]+)/.exec(div)[1]);
+      assert.ok(max < 0.3, `the two simulations stay together: ${div}`);
+      assert.match(await text(page, "#tw_lat"), /ms/);
+
+      await page.click("#twinRelease");
+      await page.waitForFunction(() => /離しました/.test(document.getElementById("twinCtl").textContent));
+      assert.equal(await page.locator("#spd").isEnabled(), true, "unlocked after release");
+      // Pi stops on its own once nobody drives
+      await page.waitForFunction(() => /E-STOP 要求あり/.test(document.getElementById("tw_safety").textContent), null, { timeout: 5_000 });
+
+      // driving again, then the tab is hidden: the page lets go by itself
+      await page.click("#twinClaim");
+      await page.waitForFunction(() => /操作中/.test(document.getElementById("twinCtl").textContent), null, { timeout: 10_000 });
+      await page.evaluate(() => {
+        Object.defineProperty(document, "hidden", { value: true, configurable: true });
+        document.dispatchEvent(new Event("visibilitychange"));
+      });
+      await page.waitForFunction(() => /タブが隠れた/.test(document.getElementById("twinCtl").textContent));
+      assert.equal(await page.locator("#twinClaim").isEnabled(), true);
     });
   } finally { await twin.close(); }
 });
