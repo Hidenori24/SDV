@@ -263,6 +263,9 @@ fn hub(
 ) {
     let mut uis: BTreeMap<u64, (Sender<String>, DriveLimiter)> = BTreeMap::new();
     let mut car: Option<Sender<String>> = None;
+    // The car's key for its current connection, from its first message (#223). Until then the
+    // car counts as not connected: nothing is sent to it, and the screens do not see it.
+    let mut session: Option<[u8; 32]> = None;
     let mut counter = initial_counter();
     let mut versions = VersionCounter::default();
     let mut gate = UpdateGate::new(Duration::from_secs(90));
@@ -274,17 +277,20 @@ fn hub(
         }
     };
     let notice = |text: &str| json!({"type": "notice", "text": text}).to_string();
-    let mut send_car = |car: &Option<Sender<String>>, command: &CarCommand| -> bool {
-        counter += 1;
-        let envelope = protocol::seal(&mac_key, counter, command);
-        car.as_ref()
-            .is_some_and(|tx| tx.send(serde_json::to_string(&envelope).unwrap()).is_ok())
-    };
+    let mut send_car =
+        |car: &Option<Sender<String>>, session: &Option<[u8; 32]>, command: &CarCommand| -> bool {
+            let (Some(tx), Some(key)) = (car, session) else {
+                return false;
+            };
+            counter += 1;
+            let envelope = protocol::seal(key, counter, command);
+            tx.send(serde_json::to_string(&envelope).unwrap()).is_ok()
+        };
     while let Ok(message) = hub_rx.recv() {
         let now = Instant::now();
         match message {
             HubIn::UiJoin(id, tx) => {
-                let _ = tx.send(json!({"type": "car", "connected": car.is_some()}).to_string());
+                let _ = tx.send(json!({"type": "car", "connected": session.is_some()}).to_string());
                 let _ = tx.send(json!({"type": "queue", "busy": gate.busy(now)}).to_string());
                 if let Some(status) = &last_status {
                     let _ = tx.send(status.clone());
@@ -295,12 +301,13 @@ fn hub(
                 uis.remove(&id);
             }
             HubIn::CarJoin(tx) => {
+                // Wait for the car's session nonce before saying it is connected.
                 car = Some(tx);
-                send_car(&car, &CarCommand::Hello);
-                broadcast(&uis, &json!({"type": "car", "connected": true}).to_string());
+                session = None;
             }
             HubIn::CarLeave => {
                 car = None;
+                session = None;
                 broadcast(
                     &uis,
                     &json!({"type": "car", "connected": false}).to_string(),
@@ -308,6 +315,20 @@ fn hub(
             }
             HubIn::CarEvent(text) => {
                 match serde_json::from_str::<CarEvent>(&text) {
+                    Ok(CarEvent::Session { ref nonce }) => {
+                        match protocol::parse_nonce(nonce) {
+                            Some(nonce) => {
+                                session = Some(protocol::session_key(&mac_key, &nonce));
+                                send_car(&car, &session, &CarCommand::Hello);
+                                broadcast(
+                                    &uis,
+                                    &json!({"type": "car", "connected": true}).to_string(),
+                                );
+                            }
+                            None => eprintln!("sdv-demo-server: the car sent a malformed nonce"),
+                        }
+                        continue; // not for the screens
+                    }
                     Ok(CarEvent::Status {
                         ref active_version, ..
                     }) => {
@@ -325,7 +346,7 @@ fn hub(
                 broadcast(&uis, &text);
             }
             HubIn::Signed(Ok(command)) => {
-                if !send_car(&car, &command) {
+                if !send_car(&car, &session, &command) {
                     gate.finish();
                     broadcast(&uis, &notice("車がつながっていません"));
                     broadcast(&uis, &json!({"type": "queue", "busy": false}).to_string());
@@ -352,6 +373,7 @@ fn hub(
                             let steer = steer.clamp(-1.0, 1.0);
                             send_car(
                                 &car,
+                                &session,
                                 &CarCommand::Drive {
                                     throttle,
                                     steer,

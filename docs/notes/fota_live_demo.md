@@ -6,7 +6,7 @@
 
 ```
 見ている人の端末（ブラウザ）── http://<PC>:8080/ ──▶ PC: sdv-demo-server（署名・配信・中継。署名鍵はここだけ）
-                                                         ▲ WebSocket（:8090）。指示には MAC と counter
+                                                         ▲ WebSocket（:8090）。指示には MAC と counter（鍵は接続ごと）
                                                          │
                                   Pi: sdv-car-agent（root）── 入力ソケット ──▶ 車両アプリ sdv-picarx
                                         └─ sdv-fota install / launcher の再起動 ──▶ A/B・試験起動・確定 / ロールバック
@@ -21,8 +21,11 @@
 ```sh
 tools/pi/calib/set.py motor.minimum_duty 0.3          # 回り始めた値
 tools/pi/calib/set.py motor.maximum_duty 0.5          # 机の上なら控えめに
-tools/pi/calib/set.py vehicle.max_forward_power 0.5   # 全体の上限
+tools/pi/calib/set.py vehicle.max_forward_power 0.3   # 全体の上限（画面から運転する間は 0.3 まで。下の注）
 ```
+
+- **画面から運転する間の出力の上限は、較正した範囲の 30%（`max_forward_power` 0.3）です**（ADR-0006、2026-12-08 に決定）。`fota_provision.sh` は、較正の値がこれより大きければ 0.3 にして入れます（変えるときは、わざと `SDV_MAX_FORWARD_POWER=0.5 tools/pi/fota_provision.sh ...`）
+- **速度を測れないうちは、タイヤを浮かせた状態でだけ運転します**（同上）。画面の速度は、指令からの推定で、測った値ではありません。床で走らせるのは、速度を測れるようになってから（#161）
 
 ### 1. PC（Mac / Linux）
 
@@ -100,7 +103,7 @@ tools/demo/local_check.sh
 | 症状 | 見るところ |
 |---|---|
 | 画面が「サーバ: 未接続」 | PC で `sdv-demo-server` が動いているか。開いたアドレスが `http://<PC>:8080/` か（https では、つながりません） |
-| 「車: 未接続」 | Pi で `journalctl -u sdv-car-agent -f`。`/etc/sdv-demo/agent.json` の `server_ws` が PC のアドレスか。Mac のファイアウォールで受信を許可したか |
+| 「車: 未接続」 | Pi で `journalctl -u sdv-car-agent -f`。`/etc/sdv-demo/agent.json` の `server_ws` が PC のアドレスか。Mac のファイアウォール（Ubuntu で ufw を有効にしているなら `sudo ufw allow 8080,8090/tcp`）で受信を許可したか。**PC と Pi のソフトの版がそろっているか**（車は接続ごとに鍵を作るので、片方だけ古いと、つながっても「車: 未接続」のままになる。両方で `git pull` してビルドし直す） |
 | ボタンを押すと「署名できません」 | PC の `demo-images/` に `sdv-picarx-1.0` などがあるか |
 | 更新が「拒否」: 署名が合わない | Pi の公開鍵と PC の鍵が違う。`server_setup.sh` を打ち直したなら、`fota_provision.sh` も打ち直す |
 | 「指示を拒否しました（BadMac）」 | Pi の `/etc/sdv-demo/mac.key` と PC の `demo-keys/mac.key` が違う |

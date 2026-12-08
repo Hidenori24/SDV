@@ -65,6 +65,12 @@ pub enum Step {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum CarEvent {
+    /// The car's first message on every connection: a fresh random nonce (hex). Both sides then
+    /// seal and open commands with [`session_key`] for that nonce, so a command recorded on an
+    /// earlier connection fails the MAC, whichever side restarted in between (#223).
+    Session {
+        nonce: String,
+    },
     Status {
         active_version: String,
         trial_version: Option<String>,
@@ -78,6 +84,22 @@ pub enum CarEvent {
         step: Step,
         detail: String,
     },
+}
+
+/// Bytes of the nonce the car sends in [`CarEvent::Session`].
+pub const NONCE_LEN: usize = 16;
+const SESSION_LABEL: &[u8] = b"sdv-demo/1 session";
+
+/// The key for one connection: `HMAC-SHA256(mac key, "sdv-demo/1 session" || nonce)`.
+pub fn session_key(mac_key: &[u8], nonce: &[u8]) -> [u8; 32] {
+    let mut message = SESSION_LABEL.to_vec();
+    message.extend_from_slice(nonce);
+    sdv_sec::hmac_sha256(mac_key, &message)
+}
+
+/// A nonce from [`CarEvent::Session`], if it is well formed.
+pub fn parse_nonce(hex: &str) -> Option<Vec<u8>> {
+    from_hex(hex).filter(|nonce| nonce.len() == NONCE_LEN)
 }
 
 fn mac(key: &[u8], counter: u64, body: &str) -> [u8; 32] {
@@ -111,7 +133,8 @@ pub fn seal(key: &[u8], counter: u64, command: &CarCommand) -> Envelope {
 }
 
 /// Check the MAC and the counter, then parse and range-check the command.
-/// `last` advances only for a command that passes every check.
+/// `last` advances only for a command that passes every check. `key` is the connection's
+/// [`session_key`]; `last` starts at 0 on every connection.
 pub fn open(key: &[u8], last: &mut u64, envelope: &Envelope) -> Result<CarCommand, ProtocolError> {
     let expected = mac(key, envelope.counter, &envelope.body);
     let given = from_hex(&envelope.mac_hex).ok_or(ProtocolError::BadMac)?;
@@ -138,6 +161,47 @@ pub fn open(key: &[u8], last: &mut u64, envelope: &Envelope) -> Result<CarComman
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_command_recorded_on_an_earlier_connection_fails_on_a_new_one() {
+        // #223: the car restarts (its counter state starts again at 0), and a recorded drive
+        // command is sent again. With a per-connection key it no longer opens.
+        let mac_key = [7u8; 32];
+        let first = session_key(&mac_key, &[1; NONCE_LEN]);
+        let recorded = seal(&first, 9, &drive(0.4, 0.0));
+        let mut last = 0;
+        assert!(open(&first, &mut last, &recorded).is_ok());
+
+        let second = session_key(&mac_key, &[2; NONCE_LEN]);
+        let mut last_after_restart = 0;
+        assert_eq!(
+            open(&second, &mut last_after_restart, &recorded),
+            Err(ProtocolError::BadMac)
+        );
+        assert_eq!(last_after_restart, 0);
+    }
+
+    #[test]
+    fn session_keys_depend_on_key_and_nonce_and_match_a_reference() {
+        let nonce: Vec<u8> = (0xa0..0xb0).collect();
+        let key: Vec<u8> = (0..32).collect();
+        // Python: hmac.new(bytes(range(32)), b"sdv-demo/1 session" + bytes(range(0xa0, 0xb0)), "sha256")
+        assert_eq!(
+            to_hex(&session_key(&key, &nonce)),
+            "13047305ba595ea05fbbed03a12c13b67e6e8a0fc10563e6548c9baa8ed85f32"
+        );
+        assert_ne!(
+            session_key(&key, &nonce),
+            session_key(&key, &[0; NONCE_LEN])
+        );
+        assert_ne!(session_key(&key, &nonce), session_key(&[1; 32], &nonce));
+        assert!(parse_nonce(&to_hex(&nonce)).is_some());
+        assert!(parse_nonce("abcd").is_none(), "too short");
+        assert!(
+            parse_nonce("zz".repeat(NONCE_LEN).as_str()).is_none(),
+            "not hex"
+        );
+    }
 
     const KEY: &[u8] = b"0123456789abcdef0123456789abcdef";
 

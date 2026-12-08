@@ -8,7 +8,8 @@
 //!
 //!     sdv-car-agent --config /etc/sdv-demo/agent.json
 
-use std::io::{self, ErrorKind};
+use std::fs;
+use std::io::{self, ErrorKind, Read};
 use std::net::TcpStream;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -147,7 +148,6 @@ fn run() -> Result<(), String> {
     }));
     spawn_input_loop(Arc::clone(&shared), &config.input_socket)?;
     let (events_tx, events_rx) = mpsc::channel::<CarEvent>();
-    let mut last_counter = 0u64;
     loop {
         match connect(&config.server_ws) {
             Ok(mut socket) => {
@@ -155,7 +155,6 @@ fn run() -> Result<(), String> {
                 serve(
                     &mut socket,
                     &key,
-                    &mut last_counter,
                     &shared,
                     &settings,
                     &events_tx,
@@ -248,6 +247,12 @@ fn status_event(state: &Shared) -> CarEvent {
     }
 }
 
+fn random_nonce() -> io::Result<[u8; protocol::NONCE_LEN]> {
+    let mut nonce = [0u8; protocol::NONCE_LEN];
+    fs::File::open("/dev/urandom")?.read_exact(&mut nonce)?;
+    Ok(nonce)
+}
+
 fn send_event(socket: &mut WebSocket<TcpStream>, event: &CarEvent) -> bool {
     let text = serde_json::to_string(event).expect("events always serialize");
     socket.send(Message::text(text)).is_ok()
@@ -256,13 +261,31 @@ fn send_event(socket: &mut WebSocket<TcpStream>, event: &CarEvent) -> bool {
 #[allow(clippy::too_many_arguments)]
 fn serve(
     socket: &mut WebSocket<TcpStream>,
-    key: &[u8],
-    last_counter: &mut u64,
+    mac_key: &[u8],
     shared: &Arc<Mutex<Shared>>,
     settings: &Arc<UpdateSettings>,
     events_tx: &Sender<CarEvent>,
     events_rx: &Receiver<CarEvent>,
 ) {
+    // A fresh key for this connection (#223): commands recorded on an earlier connection, before
+    // this agent or the server restarted, fail the MAC instead of passing a reset counter.
+    let nonce = match random_nonce() {
+        Ok(nonce) => nonce,
+        Err(error) => {
+            eprintln!("sdv-car-agent: no random nonce: {error}");
+            return;
+        }
+    };
+    let session = protocol::session_key(mac_key, &nonce);
+    let mut last_counter = 0u64;
+    if !send_event(
+        socket,
+        &CarEvent::Session {
+            nonce: protocol::to_hex(&nonce),
+        },
+    ) {
+        return;
+    }
     let mut last_status = Instant::now() - STATUS_PERIOD;
     let mut last_fota_status = Instant::now();
     loop {
@@ -299,7 +322,7 @@ fn serve(
                 let Ok(envelope) = serde_json::from_str::<Envelope>(text.as_str()) else {
                     continue;
                 };
-                match protocol::open(key, last_counter, &envelope) {
+                match protocol::open(&session, &mut last_counter, &envelope) {
                     Ok(command) => handle(command, shared, settings, events_tx),
                     Err(error) => {
                         let _ = events_tx.send(CarEvent::Progress {
