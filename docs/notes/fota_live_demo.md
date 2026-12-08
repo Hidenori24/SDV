@@ -119,7 +119,7 @@ tools/demo/local_check.sh
 | ボタンを押すと「署名できません」 | PC の `demo-images/` に `sdv-picarx-1.0` などがあるか |
 | 更新が「拒否」: 署名が合わない | Pi の公開鍵と PC の鍵が違う。`server_setup.sh` を打ち直したなら、`fota_provision.sh` も打ち直す |
 | 「指示を拒否しました（BadMac）」 | Pi の `/etc/sdv-demo/mac.key` と PC の `demo-keys/mac.key` が違う（`sdv-demo-server` を動かしたフォルダの `demo-keys/` が使われる）。両方で `sha256sum` を比べ、違えば PC の値を Pi に書いて `sudo systemctl restart sdv-car-agent` |
-| `sdv-fota-launcher` が `chown ... Operation not permitted` で起動しない、または `cannot bind vehicle health socket: Permission denied` をくり返す | 古い `sdv-fota-launcher.service`。`git pull` して `fota_provision.sh` を打ち直す（`/run/sdv-picarx` を `ExecStartPre=+` で作る版） |
+| `sdv-fota-launcher` が `chown ... Operation not permitted` で起動しない、または `cannot bind vehicle health socket: Permission denied` をくり返す | 古い `sdv-fota-launcher.service`。`git pull` して `fota_provision.sh` を打ち直す（`/run/sdv-picarx` を tmpfiles で作る版） |
 | 再起動のあと「/var/lib/sdv-fota is not mounted」 | ファイルをループデバイスにする形で、つなぎ直しのユニットが無い。`git pull` して `fota_provision.sh` を打ち直す（`sdv-fota-loop.service` が入る） |
 | 試験起動がいつも元に戻る | `journalctl -u sdv-fota-launcher -f`。車両アプリが起動できているか（GPIO が使用中、I2C、設定） |
 | 更新が「止まってから」と拒否される | 運転を止めて 2 秒待つ（推定速度が 0 になるまで） |

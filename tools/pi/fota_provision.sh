@@ -137,6 +137,9 @@ PY
 sudo install -o root -g root -m 0600 "$TMP/agent.json" /etc/sdv-demo/agent.json
 
 echo "== 6. systemd"
+# /run/sdv-picarx (the app's sockets) is made at boot by tmpfiles, owned by sdv-app.
+sudo install -m 0644 "$ROOT/deploy/tmpfiles/sdv-picarx.conf" /etc/tmpfiles.d/sdv-picarx.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/sdv-picarx.conf
 sudo install -m 0644 "$ROOT/deploy/systemd/var-lib-sdv\\x2dfota.mount" /etc/systemd/system/
 sudo install -m 0644 "$ROOT/deploy/systemd/sdv-fota-loop.service" /etc/systemd/system/
 sudo install -m 0644 "$ROOT/deploy/systemd/sdv-fota-launcher.service" /etc/systemd/system/
