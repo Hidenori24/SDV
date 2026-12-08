@@ -74,3 +74,9 @@ tools/video/still_*.jpg
 # Cloudflare Workers build output (tools/cloudflare/build.sh)
 /dist/
 .wrangler/
+
+# live FOTA demo (tools/demo/server_setup.sh): keys stay on the PC, never in git
+/demo-keys/
+/demo-images/
+/demo-packages/
+/demo-server.json
