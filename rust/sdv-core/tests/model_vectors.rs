@@ -7,9 +7,9 @@
 use sdv_core::config::Config;
 use sdv_core::model::{
     compute_brake_decel, compute_drive_accel, compute_safety_state, compute_steer_target,
-    step_steering_dynamics, step_vehicle, update_heartbeat, BrakeParams, EngineParams,
-    HeartbeatMonitor, HeartbeatStatus, SafetyParams, SafetyState, SteeringParams, VehicleParams,
-    VehicleState,
+    geared_drive_accel, step_gear, step_steering_dynamics, step_vehicle, update_heartbeat,
+    BrakeParams, EngineParams, Gear, GearParams, GearState, HeartbeatMonitor, HeartbeatStatus,
+    SafetyParams, SafetyState, SteeringParams, VehicleParams, VehicleState,
 };
 use serde_json::Value;
 
@@ -240,5 +240,43 @@ fn watchdog() {
             _ => SafetyState::EStop,
         };
         assert_eq!(compute_safety_state(&hb), expect, "{ok:?}");
+    }
+}
+
+fn gear(v: &Value) -> Gear {
+    serde_json::from_value(v.clone()).expect("a gear: N, D or R")
+}
+
+#[test]
+fn gear_selection_and_geared_drive() {
+    let v = vectors();
+    let tol = &v["tolerance"];
+    for c in cases(&v, "gear") {
+        let name = c["name"].as_str().unwrap();
+        let p: GearParams = params(&c["params"]);
+        let s = GearState {
+            gear: gear(&c["state"]["gear"]),
+            stopped_for_s: f(&c["state"]["stopped_for_s"]),
+        };
+        let got = step_gear(
+            &s,
+            gear(&c["request"]),
+            f(&c["v"]),
+            c["estop"].as_bool().unwrap(),
+            f(&c["dt"]),
+            &p,
+        );
+        assert_eq!(got.gear, gear(&c["expect"]["gear"]), "{name}: gear");
+        close(
+            name,
+            "stopped_for_s",
+            got.stopped_for_s,
+            &c["expect"]["stopped_for_s"],
+            tol,
+        );
+    }
+    for c in cases(&v, "geared_drive") {
+        let got = geared_drive_accel(f(&c["drive"]), gear(&c["gear"]), gear(&c["request"]));
+        close(c["name"].as_str().unwrap(), "drive", got, &c["expect"], tol);
     }
 }

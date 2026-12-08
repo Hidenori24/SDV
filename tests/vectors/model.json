@@ -168,6 +168,247 @@
    "throttle": 0.8
   }
  ],
+ "gear": [
+  {
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "gear": "N",
+    "stopped_for_s": 0.0
+   },
+   "name": "N at once",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "N",
+   "state": {
+    "gear": "D",
+    "stopped_for_s": 0.0
+   },
+   "v": 1.0
+  },
+  {
+   "dt": 0.01,
+   "estop": true,
+   "expect": {
+    "gear": "N",
+    "stopped_for_s": 0.0
+   },
+   "name": "estop puts it in N",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "R",
+   "state": {
+    "gear": "R",
+    "stopped_for_s": 0.0
+   },
+   "v": -0.5
+  },
+  {
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "gear": "D",
+    "stopped_for_s": 0.0
+   },
+   "name": "same gear stays",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "D",
+   "state": {
+    "gear": "D",
+    "stopped_for_s": 0.2
+   },
+   "v": 1.0
+  },
+  {
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "gear": "D",
+    "stopped_for_s": 0.0
+   },
+   "name": "N to D at once when standing",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "D",
+   "state": {
+    "gear": "N",
+    "stopped_for_s": 0.0
+   },
+   "v": 0.0
+  },
+  {
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "gear": "R",
+    "stopped_for_s": 0.0
+   },
+   "name": "N to R at once when rolling back slowly",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "R",
+   "state": {
+    "gear": "N",
+    "stopped_for_s": 0.0
+   },
+   "v": -0.5
+  },
+  {
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "gear": "N",
+    "stopped_for_s": 0.0
+   },
+   "name": "N to D waits while rolling back",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "D",
+   "state": {
+    "gear": "N",
+    "stopped_for_s": 0.0
+   },
+   "v": -0.5
+  },
+  {
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "gear": "D",
+    "stopped_for_s": 0.0
+   },
+   "name": "D to R waits while moving",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "R",
+   "state": {
+    "gear": "D",
+    "stopped_for_s": 0.3
+   },
+   "v": 0.5
+  },
+  {
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "gear": "D",
+    "stopped_for_s": 0.21
+   },
+   "name": "D to R counts the standing time",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "R",
+   "state": {
+    "gear": "D",
+    "stopped_for_s": 0.2
+   },
+   "v": 0.0
+  },
+  {
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "gear": "R",
+    "stopped_for_s": 0.0
+   },
+   "name": "D to R after standing for the hold",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "R",
+   "state": {
+    "gear": "D",
+    "stopped_for_s": 0.49
+   },
+   "v": 0.01
+  },
+  {
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "gear": "D",
+    "stopped_for_s": 0.0
+   },
+   "name": "R to D after standing for the hold",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "D",
+   "state": {
+    "gear": "R",
+    "stopped_for_s": 0.495
+   },
+   "v": -0.015
+  },
+  {
+   "dt": -0.01,
+   "estop": false,
+   "expect": {
+    "gear": "D",
+    "stopped_for_s": 0.2
+   },
+   "name": "negative dt does not count",
+   "params": {
+    "stopped_speed_mps": 0.02,
+    "switch_hold_s": 0.5
+   },
+   "request": "R",
+   "state": {
+    "gear": "D",
+    "stopped_for_s": 0.2
+   },
+   "v": 0.0
+  }
+ ],
+ "geared_drive": [
+  {
+   "drive": 1.2,
+   "expect": 1.2,
+   "gear": "D",
+   "name": "D drives forwards",
+   "request": "D"
+  },
+  {
+   "drive": 1.2,
+   "expect": -1.2,
+   "gear": "R",
+   "name": "R drives backwards",
+   "request": "R"
+  },
+  {
+   "drive": 1.2,
+   "expect": 0.0,
+   "gear": "N",
+   "name": "N does not drive",
+   "request": "N"
+  },
+  {
+   "drive": 1.2,
+   "expect": 0.0,
+   "gear": "D",
+   "name": "waiting for the change does not drive",
+   "request": "R"
+  }
+ ],
  "heartbeat": [
   {
    "name": "silent for exactly the timeout is still alive, one step more is dead, a new count revives",
@@ -485,6 +726,22 @@
     "wheelbase_m": 0.2
    },
    "v": -1.0
+  },
+  {
+   "expect": {
+    "max_steer_rad": 0.379256211621,
+    "yaw_rate_at_full_lock": -3.42481271895
+   },
+   "name": "backwards above critical",
+   "physics": {
+    "gravity_mps2": 9.81,
+    "tire_friction_mu": 0.6
+   },
+   "spec": {
+    "max_steer_angle_rad": 0.4,
+    "wheelbase_m": 0.2
+   },
+   "v": -1.71863412193
   },
   {
    "expect": {
@@ -953,6 +1210,356 @@
     "x": 0.0,
     "y": 0.0,
     "yaw": 1.57079632679,
+    "yaw_rate": 0.0
+   },
+   "steer": 0.0
+  },
+  {
+   "brake": 0.0,
+   "drive": -2.0,
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "t": 0.01,
+    "v": -0.02,
+    "wheel_omega": -0.666666666667,
+    "x": -0.0002,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": -0.0
+   },
+   "name": "reverse from rest",
+   "params": {
+    "estop_decel_mps2": 6.0,
+    "gravity_mps2": 9.81,
+    "linear_drag": 0.15,
+    "max_speed_mps": 3.0,
+    "tire_friction_mu": 0.6,
+    "wheel_radius_m": 0.03,
+    "wheelbase_m": 0.2
+   },
+   "state": {
+    "t": 0.0,
+    "v": 0.0,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "steer": 0.0
+  },
+  {
+   "brake": 0.0,
+   "drive": 0.0,
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "t": 1.01,
+    "v": -0.9985,
+    "wheel_omega": -33.2833333333,
+    "x": -1.009985,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": -0.0
+   },
+   "name": "reversing with drag",
+   "params": {
+    "estop_decel_mps2": 6.0,
+    "gravity_mps2": 9.81,
+    "linear_drag": 0.15,
+    "max_speed_mps": 3.0,
+    "tire_friction_mu": 0.6,
+    "wheel_radius_m": 0.03,
+    "wheelbase_m": 0.2
+   },
+   "state": {
+    "t": 1.0,
+    "v": -1.0,
+    "wheel_omega": 0.0,
+    "x": -1.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "steer": 0.0
+  },
+  {
+   "brake": 4.0,
+   "drive": 0.0,
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "t": 0.01,
+    "v": 0.0,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "name": "braking while reversing stops at zero",
+   "params": {
+    "estop_decel_mps2": 6.0,
+    "gravity_mps2": 9.81,
+    "linear_drag": 0.15,
+    "max_speed_mps": 3.0,
+    "tire_friction_mu": 0.6,
+    "wheel_radius_m": 0.03,
+    "wheelbase_m": 0.2
+   },
+   "state": {
+    "t": 0.0,
+    "v": -0.01,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "steer": 0.0
+  },
+  {
+   "brake": 4.0,
+   "drive": -2.0,
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "t": 0.01,
+    "v": 0.0,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "name": "brake stronger than the reverse drive keeps the car still",
+   "params": {
+    "estop_decel_mps2": 6.0,
+    "gravity_mps2": 9.81,
+    "linear_drag": 0.15,
+    "max_speed_mps": 3.0,
+    "tire_friction_mu": 0.6,
+    "wheel_radius_m": 0.03,
+    "wheelbase_m": 0.2
+   },
+   "state": {
+    "t": 0.0,
+    "v": 0.0,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "steer": 0.0
+  },
+  {
+   "brake": 0.0,
+   "drive": -2.0,
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "t": 0.01,
+    "v": -3.0,
+    "wheel_omega": -100.0,
+    "x": -0.03,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": -0.0
+   },
+   "name": "reverse speed is capped",
+   "params": {
+    "estop_decel_mps2": 6.0,
+    "gravity_mps2": 9.81,
+    "linear_drag": 0.15,
+    "max_speed_mps": 3.0,
+    "tire_friction_mu": 0.6,
+    "wheel_radius_m": 0.03,
+    "wheelbase_m": 0.2
+   },
+   "state": {
+    "t": 0.0,
+    "v": -2.999,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "steer": 0.0
+  },
+  {
+   "brake": 0.0,
+   "drive": 0.0,
+   "dt": 0.01,
+   "estop": true,
+   "expect": {
+    "t": 0.01,
+    "v": -1.937,
+    "wheel_omega": -64.5666666667,
+    "x": -0.01937,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": -0.0
+   },
+   "name": "estop while reversing decelerates towards zero",
+   "params": {
+    "estop_decel_mps2": 6.0,
+    "gravity_mps2": 9.81,
+    "linear_drag": 0.15,
+    "max_speed_mps": 3.0,
+    "tire_friction_mu": 0.6,
+    "wheel_radius_m": 0.03,
+    "wheelbase_m": 0.2
+   },
+   "state": {
+    "t": 0.0,
+    "v": -2.0,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "steer": 0.0
+  },
+  {
+   "brake": 0.0,
+   "drive": -0.15,
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "t": 0.01,
+    "v": -1.0,
+    "wheel_omega": -33.3333333333,
+    "x": -0.0099988039124,
+    "y": 0.000154661958201,
+    "yaw": -0.0154668124805,
+    "yaw_rate": -1.54668124805
+   },
+   "name": "backwards with the wheels left turns the heading right",
+   "params": {
+    "estop_decel_mps2": 6.0,
+    "gravity_mps2": 9.81,
+    "linear_drag": 0.15,
+    "max_speed_mps": 3.0,
+    "tire_friction_mu": 0.6,
+    "wheel_radius_m": 0.03,
+    "wheelbase_m": 0.2
+   },
+   "state": {
+    "t": 0.0,
+    "v": -1.0,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "steer": 0.3
+  },
+  {
+   "brake": 0.0,
+   "drive": -0.375,
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "t": 0.01,
+    "v": -2.5,
+    "wheel_omega": -83.3333333333,
+    "x": -0.0249930713209,
+    "y": 0.000588545622721,
+    "yaw": -0.023544,
+    "yaw_rate": -2.3544
+   },
+   "name": "grip limits steering backwards too",
+   "params": {
+    "estop_decel_mps2": 6.0,
+    "gravity_mps2": 9.81,
+    "linear_drag": 0.15,
+    "max_speed_mps": 3.0,
+    "tire_friction_mu": 0.6,
+    "wheel_radius_m": 0.03,
+    "wheelbase_m": 0.2
+   },
+   "state": {
+    "t": 0.0,
+    "v": -2.5,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "steer": 0.4
+  },
+  {
+   "brake": 0.0,
+   "drive": -2.0,
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "t": 0.01,
+    "v": 0.0,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "name": "reverse drive while rolling forwards only slows to zero",
+   "params": {
+    "estop_decel_mps2": 6.0,
+    "gravity_mps2": 9.81,
+    "linear_drag": 0.15,
+    "max_speed_mps": 3.0,
+    "tire_friction_mu": 0.6,
+    "wheel_radius_m": 0.03,
+    "wheelbase_m": 0.2
+   },
+   "state": {
+    "t": 0.0,
+    "v": 0.01,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "steer": 0.0
+  },
+  {
+   "brake": 0.0,
+   "drive": 2.0,
+   "dt": 0.01,
+   "estop": false,
+   "expect": {
+    "t": 0.01,
+    "v": 0.0,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
+    "yaw_rate": 0.0
+   },
+   "name": "forward drive while rolling backwards only slows to zero",
+   "params": {
+    "estop_decel_mps2": 6.0,
+    "gravity_mps2": 9.81,
+    "linear_drag": 0.15,
+    "max_speed_mps": 3.0,
+    "tire_friction_mu": 0.6,
+    "wheel_radius_m": 0.03,
+    "wheelbase_m": 0.2
+   },
+   "state": {
+    "t": 0.0,
+    "v": -0.01,
+    "wheel_omega": 0.0,
+    "x": 0.0,
+    "y": 0.0,
+    "yaw": 0.0,
     "yaw_rate": 0.0
    },
    "steer": 0.0
