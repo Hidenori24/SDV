@@ -138,9 +138,12 @@ sudo install -o root -g root -m 0600 "$TMP/agent.json" /etc/sdv-demo/agent.json
 
 echo "== 6. systemd"
 sudo install -m 0644 "$ROOT/deploy/systemd/var-lib-sdv\\x2dfota.mount" /etc/systemd/system/
+sudo install -m 0644 "$ROOT/deploy/systemd/sdv-fota-loop.service" /etc/systemd/system/
 sudo install -m 0644 "$ROOT/deploy/systemd/sdv-fota-launcher.service" /etc/systemd/system/
 sudo install -m 0644 "$ROOT/deploy/systemd/sdv-car-agent.service" /etc/systemd/system/
 sudo systemctl daemon-reload
+# Re-attaches /srv/sdv-fota.img after a reboot (file-backed setup); skipped when there is no such file.
+sudo systemctl enable sdv-fota-loop.service
 sudo systemctl enable --now sdv-fota-launcher.service
 sudo systemctl enable --now sdv-car-agent.service
 sudo systemctl restart sdv-fota-launcher.service sdv-car-agent.service

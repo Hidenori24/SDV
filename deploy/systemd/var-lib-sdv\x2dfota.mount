@@ -1,5 +1,8 @@
 [Unit]
 Description=SDV FOTA data volume
+# The file-backed setup attaches its loop device first; elsewhere that unit is skipped.
+Wants=sdv-fota-loop.service
+After=sdv-fota-loop.service
 Before=sdv-fota-launcher.service sdv-fota-ecu@engine.service sdv-fota-ecu@brake.service sdv-fota-ecu@steering.service sdv-fota-ecu-candidate@engine.service sdv-fota-ecu-candidate@brake.service sdv-fota-ecu-candidate@steering.service
 
 [Mount]

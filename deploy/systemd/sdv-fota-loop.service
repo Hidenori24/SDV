@@ -1,0 +1,22 @@
+[Unit]
+Description=SDV FOTA data volume from a file (/srv/sdv-fota.img as a loop device)
+# Only for the file-backed setup in docs/notes/pi_bringup.md. A USB stick or an SD card
+# partition labelled SDV_FOTA has no /srv/sdv-fota.img, so this unit does nothing there.
+# The loop device is gone after every reboot; without this unit the mount below fails and
+# the FOTA services stay down until someone runs losetup by hand.
+ConditionPathExists=/srv/sdv-fota.img
+DefaultDependencies=no
+RequiresMountsFor=/srv/sdv-fota.img
+After=systemd-remount-fs.service systemd-udevd.service
+Before=var-lib-sdv\x2dfota.mount local-fs.target
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+# Attach only when the file is not attached yet, so a restart does not add a second loop device.
+ExecStart=/bin/sh -c '/usr/sbin/losetup -j /srv/sdv-fota.img | grep -q . || /usr/sbin/losetup -f /srv/sdv-fota.img'
+# Wait for udev to create /dev/disk/by-label/SDV_FOTA before the mount looks for it.
+ExecStartPost=/usr/bin/udevadm settle
+
+[Install]
+WantedBy=local-fs.target

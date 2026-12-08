@@ -129,3 +129,11 @@ RESULT: OK
 - `probe.py` を送るたびに、車両アプリは `StaleInput` で止まり、`host.sh` が起動し直す流れは、想定どおりに動いた
 - ステア: 前輪は少し動いた。振れ幅 5〜10° では動きが小さく、向きは確かめられていない
 - 後輪: 回らなかった。手順書の数字が小さすぎた。強さ ＝ スロットル × `max_forward_power`、デューティ ＝ `minimum_duty` ＋ 強さ ×（`maximum_duty` − `minimum_duty`）なので、0.2 × 0.3 × 0.3 で約 1.8% にしかならなかった。手順書を、`max_forward_power` を 1 にして `minimum_duty` と `maximum_duty` を同じ値にそろえる形に直した
+
+## 2026-12-08: 生の更新のデモ（fota_provision.sh）を実機で通した
+
+- 超音波センサー: `sdv-picarx-ultrasonic --trigger 27 --echo 22` で、手を動かすと距離が追いかけた。Robot HAT の D2・D3 は、Pi 5 では 27・22 で合っていた
+- 再起動のあと、`fota_provision.sh` が「/var/lib/sdv-fota is not mounted」で止まった。ループデバイスが外れていたため。手で `losetup`・`udevadm settle`・mount ユニットの `start` をして進めた。起動のたびにつなぎ直す `sdv-fota-loop.service` を足した
+- `sdv-fota-launcher.service` の `ExecStartPre` の `chown` が `Operation not permitted` で失敗した。`CapabilityBoundingSet=CAP_SETUID CAP_SETGID` が `ExecStartPre` にもかかり、`CAP_CHOWN` が無いため。`ExecStartPre=+` にして通った
+- そのあと、launcher の本体が `status=1` で終わった（原因は調べ中）
+- PC のサーバとつながったあと、画面に「指示を拒否しました（BadMac）」が並んだ。PC と Pi の MAC の鍵が違うときの表示

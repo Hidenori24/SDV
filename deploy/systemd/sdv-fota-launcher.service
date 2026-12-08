@@ -14,9 +14,12 @@ EnvironmentFile=/etc/default/sdv-fota-launcher
 RuntimeDirectory=sdv-picarx sdv-fota
 RuntimeDirectoryMode=0750
 Environment=SDV_FOTA_HOLD_SOCKET=/run/sdv-fota/control.sock
-ExecStartPre=/usr/bin/chown sdv-app:sdv-app /run/sdv-picarx
-ExecStartPre=/usr/bin/install -d -o sdv-app -g sdv-app -m 0700 /run/sdv-picarx/workers
-ExecStartPre=/usr/bin/install -d -o sdv-app -g sdv-app -m 0700 /run/sdv-picarx/candidates
+# "+": these run with full privileges. CapabilityBoundingSet below also applies to
+# ExecStartPre, and without CAP_CHOWN the chown fails with "Operation not permitted"
+# (seen on the Pi 5, 2026-12-08). The launcher itself keeps the narrow set.
+ExecStartPre=+/usr/bin/chown sdv-app:sdv-app /run/sdv-picarx
+ExecStartPre=+/usr/bin/install -d -o sdv-app -g sdv-app -m 0700 /run/sdv-picarx/workers
+ExecStartPre=+/usr/bin/install -d -o sdv-app -g sdv-app -m 0700 /run/sdv-picarx/candidates
 ExecStart=/usr/bin/sdv-fota-launcher /var/lib/sdv-fota /usr/bin/sdv-picarx-health --socket /run/sdv-picarx/health.sock
 Restart=always
 RestartSec=2
