@@ -11,9 +11,12 @@ pub mod linux_i2c;
 pub mod linux_input;
 #[cfg(target_os = "linux")]
 pub mod linux_led;
+#[cfg(target_os = "linux")]
+pub mod linux_ultrasonic;
 pub mod output_hold;
 pub mod pwm;
 pub mod robothat;
+pub mod speed;
 #[cfg(target_os = "linux")]
 pub mod telemetry;
 #[cfg(target_os = "linux")]

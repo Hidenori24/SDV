@@ -24,6 +24,10 @@ name = "sdv-picarx-health"
 path = "src/bin/sdv-picarx-health.rs"
 
 [[bin]]
+name = "sdv-picarx-ultrasonic"
+path = "src/bin/sdv-picarx-ultrasonic.rs"
+
+[[bin]]
 name = "sdv-picarx-discover"
 path = "src/bin/sdv-picarx-discover.rs"
 
