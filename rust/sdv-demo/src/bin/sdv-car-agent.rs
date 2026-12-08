@@ -53,6 +53,10 @@ struct AgentConfig {
     /// raise the limit above 0.3.
     #[serde(default = "default_power_ceiling")]
     max_forward_power_ceiling: f32,
+    /// The calibration file the provisioning read (`~/picarx-calib.json`). A calibration set from
+    /// the screen is written back to it, so provisioning again keeps it (#235).
+    #[serde(default)]
+    calibration_file: Option<PathBuf>,
     /// The front ultrasonic sensor (#161). Without it, the speed is predicted from the commands only.
     #[serde(default)]
     ultrasonic: Option<UltrasonicConfig>,
@@ -89,6 +93,7 @@ struct Shared {
     config_generation: u32,
     max_forward_power: Option<f32>,
     max_forward_power_ceiling: f32,
+    calibration: Option<serde_json::Value>,
 }
 
 struct RealSystem;
@@ -115,9 +120,16 @@ impl System for RealSystem {
     fn read(&mut self, path: &Path) -> io::Result<String> {
         std::fs::read_to_string(path)
     }
+    /// Replace the file in one rename. The new file keeps the old one's owner and mode: the agent
+    /// runs as root, and the calibration file in the user's home must stay the user's.
     fn write(&mut self, path: &Path, text: &str) -> io::Result<()> {
+        use std::os::unix::fs::{chown, MetadataExt, PermissionsExt};
         let tmp = PathBuf::from(format!("{}.tmp", path.display()));
         std::fs::write(&tmp, text)?;
+        if let Ok(old) = std::fs::metadata(path) {
+            std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(old.mode() & 0o7777))?;
+            chown(&tmp, Some(old.uid()), Some(old.gid()))?;
+        }
         std::fs::rename(tmp, path)
     }
     fn sleep(&mut self, duration: Duration) {
@@ -175,6 +187,7 @@ fn run() -> Result<(), String> {
         config_health_timeout: Duration::from_secs(5),
         vehicle_config: config.vehicle_config.clone(),
         max_forward_power_ceiling: config.max_forward_power_ceiling,
+        calibration_file: config.calibration_file.clone(),
     });
     let (active, trial) = agent::fota_status(&mut RealSystem, &settings);
     let shared = Arc::new(Mutex::new(Shared {
@@ -185,6 +198,7 @@ fn run() -> Result<(), String> {
         config_generation: 0,
         max_forward_power: agent::read_drive_power(&mut RealSystem, &settings),
         max_forward_power_ceiling: settings.max_forward_power_ceiling,
+        calibration: agent::read_calibration(&mut RealSystem, &settings),
     }));
     spawn_input_loop(Arc::clone(&shared), &config.input_socket)?;
     match config.ultrasonic.take() {
@@ -281,6 +295,7 @@ fn status_event(state: &Shared) -> CarEvent {
         max_forward_power_ceiling: Some(state.max_forward_power_ceiling),
         speed_source: Some(state.relay.speed_estimate().source.name().into()),
         range_m: state.relay.speed_estimate().range_m,
+        calibration: state.calibration.clone(),
     }
 }
 
@@ -381,12 +396,14 @@ fn serve(
             if !updating {
                 let (active, trial) = agent::fota_status(&mut RealSystem, settings);
                 let power = agent::read_drive_power(&mut RealSystem, settings);
+                let calibration = agent::read_calibration(&mut RealSystem, settings);
                 if let Ok(mut state) = shared.lock() {
                     if let Some(active) = active {
                         state.active_version = active;
                     }
                     state.trial_version = trial;
                     state.max_forward_power = power;
+                    state.calibration = calibration;
                 }
             }
         }
@@ -494,6 +511,30 @@ fn handle(
                 finish_update(&shared, &settings, false);
             });
         }
+        CarCommand::SetCalibration {
+            calibration_json,
+            signature_hex,
+        } => {
+            let Some(stationary) = begin_update(shared, events_tx) else {
+                return;
+            };
+            let (shared, settings, events) =
+                (Arc::clone(shared), Arc::clone(settings), events_tx.clone());
+            thread::spawn(move || {
+                let mut sink = |event: CarEvent| {
+                    let _ = events.send(event);
+                };
+                agent::apply_calibration(
+                    &mut RealSystem,
+                    &settings,
+                    stationary,
+                    &calibration_json,
+                    &signature_hex,
+                    &mut sink,
+                );
+                finish_update(&shared, &settings, false);
+            });
+        }
         CarCommand::ApplyConfig {
             config_json,
             signature_hex,
@@ -545,6 +586,7 @@ fn finish_update(shared: &Arc<Mutex<Shared>>, settings: &UpdateSettings, config_
         }
         state.trial_version = trial;
         state.max_forward_power = agent::read_drive_power(&mut RealSystem, settings);
+        state.calibration = agent::read_calibration(&mut RealSystem, settings);
         if config_committed {
             state.config_generation += 1;
         }

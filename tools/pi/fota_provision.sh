@@ -126,9 +126,11 @@ echo "== 5. the car agent"
 sudo install -d -o root -g root -m 0700 /etc/sdv-demo
 printf '%s\n' "$MAC_KEY" | sudo tee /etc/sdv-demo/mac.key >/dev/null
 sudo chmod 0600 /etc/sdv-demo/mac.key
-python3 - "$ROOT/deploy/demo/agent.example.json" "$SERVER" "$PUBLIC_KEY" "$TMP/agent.json" "$MAX_FORWARD_POWER_CEILING" "$ULTRASONIC" "$TMP/vehicle.json" <<'PY'
-import json, sys
+python3 - "$ROOT/deploy/demo/agent.example.json" "$SERVER" "$PUBLIC_KEY" "$TMP/agent.json" "$MAX_FORWARD_POWER_CEILING" "$ULTRASONIC" "$TMP/vehicle.json" "$CALIB" <<'PY'
+import json, os, sys
 agent = json.load(open(sys.argv[1]))
+# A calibration set from the screen is written back here too, so provisioning again keeps it (#235).
+agent["calibration_file"] = os.path.abspath(sys.argv[8])
 agent["server_ws"] = f"ws://{sys.argv[2]}:8090/"
 agent["config_public_key_hex"] = sys.argv[3]
 agent["max_forward_power_ceiling"] = float(sys.argv[5])

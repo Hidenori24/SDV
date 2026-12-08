@@ -33,6 +33,9 @@ pub struct UpdateSettings {
     pub config_health_timeout: Duration,
     /// The vehicle host's configuration (`sdv-picarx`), which holds the drive power limit.
     pub vehicle_config: PathBuf,
+    /// The calibration file the vehicle host's configuration is made from (`~/picarx-calib.json`);
+    /// a calibration changed from the screen is written there too (#235).
+    pub calibration_file: Option<PathBuf>,
     /// The highest `max_forward_power` the screen may set (ADR-0006). Set when the car is provisioned.
     pub max_forward_power_ceiling: f32,
 }
@@ -318,40 +321,197 @@ pub fn apply_drive_power(
     signature_hex: &str,
     sink: &mut dyn FnMut(CarEvent),
 ) -> Step {
+    let ceiling = settings.max_forward_power_ceiling;
+    let change = SignedVehicleChange {
+        what: "出力の上限",
+        payload_json: limits_json,
+        signature_hex,
+        calibration_file: None,
+    };
+    apply_signed_vehicle_change(
+        system,
+        settings,
+        stationary,
+        change,
+        sink,
+        |payload, config| {
+            let requested = payload["max_forward_power"].as_f64().map(|v| v as f32);
+            let value = match requested {
+                Some(v) if v.is_finite() && v > 0.0 && v <= ceiling => v,
+                Some(v) => {
+                    return Err(format!(
+                        "出力の上限 {v} は範囲外です（0 より大きく、この車の天井 {ceiling} 以下）"
+                    ))
+                }
+                None => return Err("出力の上限の値が読めません".into()),
+            };
+            config["vehicle"]["max_forward_power"] = serde_json::json!(value);
+            Ok(format!("出力の上限 {value}"))
+        },
+    )
+}
+
+/// The calibration the screen may change (#235): the steering and the motors' direction. The duty
+/// range is left out on purpose: raising it would raise the power behind the drive power limit's
+/// back (ADR-0006), so it stays with the calibration tools on the Pi.
+pub const CALIBRATION_FIELDS: [(&str, &str); 5] = [
+    ("vehicle", "steering_center_degrees"),
+    ("vehicle", "max_steering_servo_degrees"),
+    ("vehicle", "steering_direction"),
+    ("motor", "left_forward_high"),
+    ("motor", "right_forward_high"),
+];
+
+/// The screen-adjustable calibration in the vehicle host's configuration, if it can be read.
+pub fn read_calibration(
+    system: &mut dyn System,
+    settings: &UpdateSettings,
+) -> Option<serde_json::Value> {
+    let text = system.read(&settings.vehicle_config).ok()?;
+    let config: serde_json::Value = serde_json::from_str(&text).ok()?;
+    let mut out = serde_json::Map::new();
+    for (section, field) in CALIBRATION_FIELDS {
+        out.insert(field.into(), config[section][field].clone());
+    }
+    Some(serde_json::Value::Object(out))
+}
+
+/// Change the steering and motor-direction calibration (#235), signed like a drive power limit:
+/// verify, check the result the way the vehicle host does, rewrite, restart, keep it only if health
+/// comes back. After the commit, the same values go into the calibration file the configuration
+/// is made from (`calibration_file`, `~/picarx-calib.json`), so provisioning again keeps them.
+pub fn apply_calibration(
+    system: &mut dyn System,
+    settings: &UpdateSettings,
+    stationary: bool,
+    calibration_json: &str,
+    signature_hex: &str,
+    sink: &mut dyn FnMut(CarEvent),
+) -> Step {
+    let change = SignedVehicleChange {
+        what: "較正",
+        payload_json: calibration_json,
+        signature_hex,
+        calibration_file: settings.calibration_file.as_deref(),
+    };
+    apply_signed_vehicle_change(
+        system,
+        settings,
+        stationary,
+        change,
+        sink,
+        |payload, config| {
+            set_calibration(config, payload)?;
+            check_calibration(config)?;
+            Ok(describe_calibration(payload))
+        },
+    )
+}
+
+/// Copy the calibration fields of `payload` (flat, as the screen sends them) into a configuration
+/// or a calibration file. Every field must be there, with the right type.
+fn set_calibration(
+    config: &mut serde_json::Value,
+    payload: &serde_json::Value,
+) -> Result<(), String> {
+    for (section, field) in CALIBRATION_FIELDS {
+        let value = &payload[field];
+        let typed = if section == "motor" {
+            value.is_boolean()
+        } else {
+            value.as_f64().is_some_and(f64::is_finite)
+        };
+        if !typed {
+            return Err(format!("較正の {field} がありません、または型が違います"));
+        }
+        if !config[section].is_object() {
+            return Err(format!("設定に {section} がありません"));
+        }
+        config[section][field] = value.clone();
+    }
+    Ok(())
+}
+
+/// The vehicle host's own checks (sdv-picarx refuses to start otherwise), so a bad value is refused
+/// here instead of leaving the car without its vehicle host until the rollback.
+fn check_calibration(config: &serde_json::Value) -> Result<(), String> {
+    let number = |section: &str, field: &str| config[section][field].as_f64().map(|v| v as f32);
+    let vehicle = (|| {
+        Some(sdv_picarx::Calibration {
+            max_drive_accel_mps2: number("vehicle", "max_drive_accel_mps2")?,
+            max_steering_rad: number("vehicle", "max_steering_rad")?,
+            max_steering_servo_degrees: number("vehicle", "max_steering_servo_degrees")?,
+            steering_center_degrees: number("vehicle", "steering_center_degrees")?,
+            steering_direction: number("vehicle", "steering_direction")?,
+            max_forward_power: number("vehicle", "max_forward_power")?,
+        })
+    })();
+    match vehicle {
+        Some(calibration) if calibration.is_valid() => Ok(()),
+        Some(_) => Err("較正が範囲外です（ステアの向きは 1 か -1、振れ幅は 0 より大きく、中立の絶対値と振れ幅の和は 90° まで）".into()),
+        None => Err("車両アプリの設定の vehicle が足りません".into()),
+    }
+}
+
+fn describe_calibration(payload: &serde_json::Value) -> String {
+    let forward = |field: &str| match payload[field].as_bool() {
+        Some(true) => "High",
+        _ => "Low",
+    };
+    format!(
+        "較正（ステア 中立 {}°・振れ幅 {}°・向き {}、前進 左 {}・右 {}）",
+        payload["steering_center_degrees"],
+        payload["max_steering_servo_degrees"],
+        payload["steering_direction"],
+        forward("left_forward_high"),
+        forward("right_forward_high"),
+    )
+}
+
+struct SignedVehicleChange<'a> {
+    /// What is changed, for the screen: "出力の上限", "較正".
+    what: &'a str,
+    payload_json: &'a str,
+    signature_hex: &'a str,
+    /// Also write the committed payload's calibration fields here (only for the calibration).
+    calibration_file: Option<&'a Path>,
+}
+
+/// The steps shared by the signed changes to the vehicle host's configuration: refuse while moving,
+/// verify the Ed25519 signature, let `edit` check the payload and change the configuration (it
+/// returns what the change is, for the screen), back up, write, restart, and keep the change only
+/// if health comes back; otherwise put the previous configuration back.
+fn apply_signed_vehicle_change(
+    system: &mut dyn System,
+    settings: &UpdateSettings,
+    stationary: bool,
+    change: SignedVehicleChange,
+    sink: &mut dyn FnMut(CarEvent),
+    edit: impl FnOnce(&serde_json::Value, &mut serde_json::Value) -> Result<String, String>,
+) -> Step {
+    let what = change.what;
     if !stationary {
         return reject(
             sink,
             "車が止まってから変えます（スロットル 0 が 2 秒、推定速度 0）",
         );
     }
-    progress(sink, Step::Verify, "出力の上限の署名と値の検査");
+    progress(sink, Step::Verify, format!("{what}の署名と値の検査"));
     let signature: Option<[u8; 64]> =
-        from_hex(signature_hex).and_then(|bytes| bytes.try_into().ok());
+        from_hex(change.signature_hex).and_then(|bytes| bytes.try_into().ok());
     let verified = signature.is_some_and(|signature| {
         sdv_sec::ed25519_verify(
             &settings.config_public_key,
-            limits_json.as_bytes(),
+            change.payload_json.as_bytes(),
             &signature,
         )
         .is_ok()
     });
     if !verified {
-        return reject(sink, "出力の上限の署名が合いません");
+        return reject(sink, format!("{what}の署名が合いません"));
     }
-    let requested = serde_json::from_str::<serde_json::Value>(limits_json)
-        .ok()
-        .and_then(|v| v["max_forward_power"].as_f64())
-        .map(|v| v as f32);
-    let ceiling = settings.max_forward_power_ceiling;
-    let value = match requested {
-        Some(v) if v.is_finite() && v > 0.0 && v <= ceiling => v,
-        Some(v) => {
-            return reject(
-                sink,
-                format!("出力の上限 {v} は範囲外です（0 より大きく、この車の天井 {ceiling} 以下）"),
-            )
-        }
-        None => return reject(sink, "出力の上限の値が読めません"),
+    let Ok(payload) = serde_json::from_str::<serde_json::Value>(change.payload_json) else {
+        return reject(sink, format!("{what}の値が読めません"));
     };
     let previous = match system.read(&settings.vehicle_config) {
         Ok(text) => text,
@@ -369,7 +529,10 @@ pub fn apply_drive_power(
     if !config["vehicle"].is_object() {
         return reject(sink, "車両アプリの設定に vehicle がありません");
     }
-    config["vehicle"]["max_forward_power"] = serde_json::json!(value);
+    let described = match edit(&payload, &mut config) {
+        Ok(described) => described,
+        Err(reason) => return reject(sink, reason),
+    };
     let updated = serde_json::to_string_pretty(&config).expect("JSON values serialize");
     let backup = PathBuf::from(format!("{}.prev", settings.vehicle_config.display()));
     if let Err(error) = system.write(&backup, &previous) {
@@ -378,18 +541,21 @@ pub fn apply_drive_power(
     if let Err(error) = system.write(&settings.vehicle_config, &updated) {
         return reject(sink, format!("設定を書けません: {error}"));
     }
-    progress(
-        sink,
-        Step::Write,
-        format!("出力の上限を {value} にしました"),
-    );
-    progress(sink, Step::Restart, "新しい上限で再起動します");
+    progress(sink, Step::Write, format!("{described} にしました"));
+    progress(sink, Step::Restart, format!("新しい{what}で再起動します"));
     let _ = restart(system, settings);
     system.sleep(Duration::from_secs(1));
     progress(sink, Step::Trial, "health を待っています");
     if healthy_within(system, settings) {
         progress(sink, Step::Healthy, "health に合格");
-        progress(sink, Step::Committed, format!("出力の上限 {value} に確定"));
+        let note = match change.calibration_file {
+            Some(path) => match save_calibration_file(system, path, &payload) {
+                Ok(()) => format!("（{} にも書きました）", path.display()),
+                Err(reason) => format!("（ただし {} には書けません: {reason}）", path.display()),
+            },
+            None => String::new(),
+        };
+        progress(sink, Step::Committed, format!("{described} に確定{note}"));
         return Step::Committed;
     }
     let _ = system.write(&settings.vehicle_config, &previous);
@@ -397,9 +563,25 @@ pub fn apply_drive_power(
     progress(
         sink,
         Step::RolledBack,
-        "health が合格しないので、前の出力の上限に戻しました",
+        format!("health が合格しないので、前の{what}に戻しました"),
     );
     Step::RolledBack
+}
+
+/// Keep the committed calibration in the file fota_provision.sh makes the configuration from.
+fn save_calibration_file(
+    system: &mut dyn System,
+    path: &Path,
+    payload: &serde_json::Value,
+) -> Result<(), String> {
+    let text = system.read(path).map_err(|error| error.to_string())?;
+    let mut calibration: serde_json::Value =
+        serde_json::from_str(&text).map_err(|error| error.to_string())?;
+    set_calibration(&mut calibration, payload)?;
+    let updated = serde_json::to_string_pretty(&calibration).expect("JSON values serialize");
+    system
+        .write(path, &format!("{updated}\n"))
+        .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
@@ -462,6 +644,7 @@ mod tests {
             trial_timeout: Duration::from_secs(30),
             config_health_timeout: Duration::from_secs(5),
             vehicle_config: "/etc/sdv-picarx/vehicle.json".into(),
+            calibration_file: Some("/home/pi/picarx-calib.json".into()),
             max_forward_power_ceiling: 0.6,
         }
     }
@@ -579,6 +762,188 @@ mod tests {
             VEHICLE
         );
         assert_eq!(read_drive_power(&mut system, &settings()), Some(0.3));
+    }
+
+    const CAL_VEHICLE: &str = r#"{
+  "i2c_device": "/dev/i2c-1",
+  "motor": {"left_forward_high": true, "right_forward_high": true, "maximum_duty": 0.6},
+  "vehicle": {"max_drive_accel_mps2": 1.0, "max_steering_rad": 0.5,
+    "max_steering_servo_degrees": 30.0, "steering_center_degrees": 0.0,
+    "steering_direction": 1.0, "max_forward_power": 0.3}
+}"#;
+    const CAL_FILE: &str = r#"{"motor": {"left_forward_high": true, "right_forward_high": true, "maximum_duty": 0.6},
+  "vehicle": {"steering_center_degrees": 0.0, "max_steering_servo_degrees": 30.0, "steering_direction": 1.0, "max_forward_power": 1.0},
+  "note": "measured on the bench"}"#;
+
+    fn calibration(center: f64, direction: f64) -> String {
+        serde_json::json!({
+            "steering_center_degrees": center,
+            "max_steering_servo_degrees": 25.0,
+            "steering_direction": direction,
+            "left_forward_high": false,
+            "right_forward_high": true,
+        })
+        .to_string()
+    }
+
+    fn calibration_system() -> FakeSystem {
+        let mut system = FakeSystem::default();
+        system
+            .files
+            .insert("/etc/sdv-picarx/vehicle.json".into(), CAL_VEHICLE.into());
+        system
+            .files
+            .insert("/home/pi/picarx-calib.json".into(), CAL_FILE.into());
+        system
+    }
+
+    #[test]
+    fn calibration_committed_goes_to_the_vehicle_host_and_the_calibration_file() {
+        let mut system = calibration_system();
+        system.health_ok = VecDeque::from([true]);
+        let json = calibration(-4.0, 1.0);
+        let mut events = Vec::new();
+        let outcome = apply_calibration(
+            &mut system,
+            &settings(),
+            true,
+            &json,
+            &signed(&json),
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::Committed);
+        let read = read_calibration(&mut system, &settings()).unwrap();
+        assert_eq!(read["steering_center_degrees"], -4.0);
+        assert_eq!(read["max_steering_servo_degrees"], 25.0);
+        assert_eq!(read["left_forward_high"], false);
+        let vehicle: serde_json::Value =
+            serde_json::from_str(&system.files[Path::new("/etc/sdv-picarx/vehicle.json")]).unwrap();
+        assert_eq!(
+            vehicle["motor"]["maximum_duty"], 0.6,
+            "the duty is not touched"
+        );
+        assert_eq!(vehicle["vehicle"]["max_forward_power"], 0.3);
+        let file: serde_json::Value =
+            serde_json::from_str(&system.files[Path::new("/home/pi/picarx-calib.json")]).unwrap();
+        assert_eq!(file["vehicle"]["steering_center_degrees"], -4.0);
+        assert_eq!(file["motor"]["right_forward_high"], true);
+        assert_eq!(file["motor"]["left_forward_high"], false);
+        assert_eq!(
+            file["vehicle"]["max_forward_power"], 1.0,
+            "the rest of the file stays"
+        );
+        assert_eq!(file["note"], "measured on the bench");
+        let last = events.last().unwrap();
+        assert!(
+            matches!(last, CarEvent::Progress { step: Step::Committed, detail } if detail.contains("picarx-calib.json にも書きました")),
+            "{last:?}"
+        );
+    }
+
+    #[test]
+    fn calibration_out_of_range_or_badly_typed_is_refused() {
+        let wrong_type = calibration(0.0, 1.0).replace("false", "0");
+        for json in [
+            calibration(0.0, 0.5),
+            calibration(70.0, 1.0),
+            calibration(f64::from(f32::MAX), 1.0),
+            wrong_type,
+        ] {
+            let mut system = calibration_system();
+            let outcome = apply_calibration(
+                &mut system,
+                &settings(),
+                true,
+                &json,
+                &signed(&json),
+                &mut |_| {},
+            );
+            assert_eq!(outcome, Step::Rejected, "{json}");
+            assert_eq!(
+                system.files[Path::new("/etc/sdv-picarx/vehicle.json")],
+                CAL_VEHICLE
+            );
+            assert_eq!(
+                system.files[Path::new("/home/pi/picarx-calib.json")],
+                CAL_FILE
+            );
+            assert!(system.calls.is_empty(), "nothing restarted for {json}");
+        }
+    }
+
+    #[test]
+    fn calibration_with_a_bad_signature_or_while_moving_is_refused() {
+        let json = calibration(-2.0, 1.0);
+        let mut system = calibration_system();
+        let other = sdv_sec::ed25519_sign(&[9; 32], json.as_bytes());
+        let outcome = apply_calibration(
+            &mut system,
+            &settings(),
+            true,
+            &json,
+            &crate::protocol::to_hex(&other),
+            &mut |_| {},
+        );
+        assert_eq!(outcome, Step::Rejected);
+        let outcome = apply_calibration(
+            &mut system,
+            &settings(),
+            false,
+            &json,
+            &signed(&json),
+            &mut |_| {},
+        );
+        assert_eq!(outcome, Step::Rejected);
+        assert_eq!(
+            system.files[Path::new("/etc/sdv-picarx/vehicle.json")],
+            CAL_VEHICLE
+        );
+    }
+
+    #[test]
+    fn calibration_restored_when_health_fails_and_the_file_is_left_alone() {
+        let mut system = calibration_system();
+        let json = calibration(-2.0, -1.0);
+        let outcome = apply_calibration(
+            &mut system,
+            &settings(),
+            true,
+            &json,
+            &signed(&json),
+            &mut |_| {},
+        );
+        assert_eq!(outcome, Step::RolledBack);
+        assert_eq!(
+            system.files[Path::new("/etc/sdv-picarx/vehicle.json")],
+            CAL_VEHICLE
+        );
+        assert_eq!(
+            system.files[Path::new("/home/pi/picarx-calib.json")],
+            CAL_FILE
+        );
+    }
+
+    #[test]
+    fn calibration_kept_when_the_calibration_file_cannot_be_written() {
+        let mut system = calibration_system();
+        system.files.remove(Path::new("/home/pi/picarx-calib.json"));
+        system.health_ok = VecDeque::from([true]);
+        let json = calibration(1.5, 1.0);
+        let mut events = Vec::new();
+        let outcome = apply_calibration(
+            &mut system,
+            &settings(),
+            true,
+            &json,
+            &signed(&json),
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::Committed);
+        let last = events.last().unwrap();
+        assert!(
+            matches!(last, CarEvent::Progress { detail, .. } if detail.contains("には書けません")),
+            "{last:?}"
+        );
     }
 
     fn steps(events: &[CarEvent]) -> Vec<Step> {

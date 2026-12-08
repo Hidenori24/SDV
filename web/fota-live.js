@@ -47,10 +47,14 @@ function onMessage(m) {
       $("powerNow").textContent = typeof m.max_forward_power === "number" ? m.max_forward_power.toFixed(2) : "—";
       $("powerCeiling").textContent = powerCeiling === null ? "—" : powerCeiling.toFixed(2);
       checkPower();
+      showCalibration(m.calibration);
       updating = !!m.updating;
       $("updating").textContent = updating ? "はい" : "いいえ";
       break;
-    case "progress": addStep(m.step, m.detail); break;
+    case "progress":
+      addStep(m.step, m.detail);
+      if (m.step === "committed" || m.step === "rolled_back") calibrationEdited = false; // show the car's values again
+      break;
   }
   render();
 }
@@ -73,6 +77,7 @@ function render() {
   for (const id of ["fw10", "fw11", "fwBroken", "fwTampered"]) $(id).disabled = !canUpdate;
   $("sendConfig").disabled = !canUpdate || !configOk;
   $("sendPower").disabled = !canUpdate || !powerOk;
+  for (const id of ["sendCalibration", "calMinus", "calPlus"]) $(id).disabled = !canUpdate || !calibrationKnown;
   $("driveState").textContent = estopLatched ? "E-Stop 中" : pressed ? `走行中 ${drive.throttle.toFixed(2)}` : updating ? "更新中（走れません）" : "停止中";
 }
 
@@ -211,6 +216,68 @@ $("sendPower").addEventListener("click", () => {
   $("notice").textContent = "";
   send({ op: "power", max_forward_power: value });
 });
+
+// ---------------------------------------------------------------- calibration (#235)
+// The car's values fill the form until the form is edited; after a commit or a rollback, the
+// car's values come back.
+let calibrationKnown = false, calibrationEdited = false;
+const CAL_INPUTS = ["calCenter", "calSwing", "calDirection", "calLeftHigh", "calRightHigh"];
+
+function showCalibration(c) {
+  if (!c || typeof c.steering_center_degrees !== "number") {
+    calibrationKnown = false;
+    for (const id of ["calNow", "calSwingNow", "calMotorNow"]) $(id).textContent = "—";
+    return;
+  }
+  calibrationKnown = true;
+  const hl = (v) => (v ? "High" : "Low");
+  $("calNow").textContent = `${c.steering_center_degrees}°`;
+  $("calSwingNow").textContent = `${c.max_steering_servo_degrees}° / ${c.steering_direction}`;
+  $("calMotorNow").textContent = `${hl(c.left_forward_high)}・${hl(c.right_forward_high)}`;
+  if (calibrationEdited) return;
+  $("calCenter").value = String(c.steering_center_degrees);
+  $("calSwing").value = String(c.max_steering_servo_degrees);
+  $("calDirection").value = c.steering_direction < 0 ? "-1" : "1";
+  $("calLeftHigh").value = String(!!c.left_forward_high);
+  $("calRightHigh").value = String(!!c.right_forward_high);
+}
+
+/** The vehicle host's own check (sdv-picarx Calibration::is_valid); the car checks again. */
+function checkCalibration() {
+  const center = Number($("calCenter").value), swing = Number($("calSwing").value);
+  const direction = Number($("calDirection").value);
+  let message = "";
+  if (!Number.isFinite(center) || !Number.isFinite(swing)) message = "中立と振れ幅は数にしてください";
+  else if (swing <= 0) message = "振れ幅は 0 より大きくしてください";
+  else if (Math.abs(center) + swing > 90) message = "中立の絶対値と振れ幅の和は 90° までです";
+  const ok = message === "";
+  $("calMsg").textContent = message;
+  $("calMsg").className = "msg" + (ok ? "" : " err");
+  return {
+    ok,
+    op: {
+      op: "calibration", steering_center_degrees: center, max_steering_servo_degrees: swing,
+      steering_direction: direction, left_forward_high: $("calLeftHigh").value === "true",
+      right_forward_high: $("calRightHigh").value === "true",
+    },
+  };
+}
+function sendCalibration() {
+  const { ok, op } = checkCalibration();
+  if (!ok) return;
+  $("timeline").textContent = "";
+  $("notice").textContent = "";
+  send(op);
+}
+for (const id of CAL_INPUTS) $(id).addEventListener("input", () => { calibrationEdited = true; checkCalibration(); });
+for (const [id, step] of [["calMinus", -1], ["calPlus", 1]]) {
+  $(id).addEventListener("click", () => {
+    calibrationEdited = true;
+    $("calCenter").value = String(Number($("calCenter").value) + step);
+    sendCalibration();
+  });
+}
+$("sendCalibration").addEventListener("click", sendCalibration);
 
 async function loadWasm() {
   try {
