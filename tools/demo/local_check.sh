@@ -77,7 +77,8 @@ agent = json.load(open("deploy/demo/agent.example.json"))
 agent.update(server_ws="ws://127.0.0.1:18090/", mac_key_file=f"{w}/mac.key", input_socket=f"{w}/input.sock",
              fota_state_root=f"{w}/state", health_program="/bin/true",
              health_socket=f"{w}/health.sock", core_config=f"{w}/core.json",
-             vehicle_config=f"{w}/vehicle.json", max_forward_power_ceiling=0.6)
+             vehicle_config=f"{w}/vehicle.json", max_forward_power_ceiling=0.6,
+             fota_trusted_keys=f"{w}/trusted-keys")
 json.dump(agent, open(f"{w}/agent.json", "w"))
 PY
 python3 - "$W" "$FOTA" "$PUBLIC_KEY" <<'PY'

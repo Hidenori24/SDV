@@ -51,8 +51,47 @@ function onMessage(m) {
       $("updating").textContent = updating ? "はい" : "いいえ";
       break;
     case "progress": addStep(m.step, m.detail); break;
+    case "keys": serverKeys = m.server ?? null; dummyKeys = m.dummy ?? null; break;
+  }
+  if (m.type === "status" || m.type === "keys") {
+    if (m.type === "status") carKeys = m.keys ?? null;
+    renderKeys();
   }
   render();
+}
+
+// ---------------------------------------------------------------- keys (#232)
+let serverKeys = null, carKeys = null, dummyKeys = null;
+
+function keyLabel(fingerprint, dummy) {
+  if (!fingerprint) return "なし";
+  return fingerprint === dummy ? `${fingerprint}（ダミー）` : fingerprint;
+}
+
+function renderKeys() {
+  const rows = [
+    ["Mac", serverKeys?.mac, carKeys ? [carKeys.mac] : null, dummyKeys?.mac],
+    ["Config", serverKeys?.config_public, carKeys ? [carKeys.config_public] : null, dummyKeys?.config_public],
+    ["Fota", serverKeys?.fota_trusted?.[0], carKeys ? (carKeys.fota_trusted ?? []) : null, dummyKeys?.config_public],
+  ];
+  let mismatch = false;
+  for (const [name, pc, car, dummy] of rows) {
+    $(`key${name}Pc`).textContent = serverKeys ? keyLabel(pc, dummy) : "—";
+    $(`key${name}Car`).textContent = car === null ? "—" : car.length ? car.map((fp) => keyLabel(fp, dummy)).join(", ") : "なし";
+    const cell = $(`key${name}Ok`);
+    if (!serverKeys || car === null) { cell.textContent = "—"; cell.className = ""; continue; }
+    const same = !!pc && car.includes(pc);
+    mismatch ||= !same;
+    cell.textContent = same ? "✓ 同じ" : "✗ 違う";
+    cell.className = same ? "ok" : "bad";
+  }
+  const usesDummy = [serverKeys?.mac, carKeys?.mac].includes(dummyKeys?.mac) && !!dummyKeys;
+  const messages = [];
+  if (mismatch) messages.push("PC と車で鍵が違います。台の上で試すだけなら、PC で server_setup.sh --dummy-keys、Pi で fota_provision.sh --dummy-keys にすると、両方が同じ鍵になります。");
+  else if (!carKeys && carConnected) messages.push("車が鍵の指紋を送ってきません（古い車のエージェント）。");
+  if (usesDummy) messages.push("ダミーの鍵（リポジトリに載っていて、だれでも使える鍵）です。タイヤを浮かせた台の上だけで使ってください。");
+  $("keyMsg").textContent = messages.join("\n");
+  $("keyMsg").className = "msg" + (mismatch ? " err" : "");
 }
 
 function addStep(step, detail) {

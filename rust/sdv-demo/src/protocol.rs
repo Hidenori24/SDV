@@ -99,11 +99,71 @@ pub enum CarEvent {
         /// The distance to whatever is ahead (m), while the sensor has a fresh reading.
         #[serde(default)]
         range_m: Option<f32>,
+        /// Fingerprints of the keys the car uses (#232). Absent from older cars.
+        #[serde(default)]
+        keys: Option<KeyFingerprints>,
     },
     Progress {
         step: Step,
         detail: String,
     },
+}
+
+/// Short fingerprints of the keys one side uses, so the screen can show whether the PC and the car
+/// hold the same ones (#232). Never the keys themselves: the first 4 bytes of a labelled SHA-256.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct KeyFingerprints {
+    /// The MAC key for commands.
+    pub mac: String,
+    /// The Ed25519 public key for Config and drive power limits: the one the car checks against,
+    /// or the one the server signs with.
+    pub config_public: String,
+    /// The public keys sdv-fota trusts for packages (`/etc/sdv-fota/trusted-keys`). The server
+    /// signs packages with the same key as Config, so it reports that one here.
+    #[serde(default)]
+    pub fota_trusted: Vec<String>,
+}
+
+const FINGERPRINT_LABEL: &[u8] = b"sdv-demo/1 fingerprint";
+
+/// The fingerprint of one key: hex of the first 4 bytes of `SHA-256(label || key)`.
+pub fn fingerprint(key: &[u8]) -> String {
+    let mut message = FINGERPRINT_LABEL.to_vec();
+    message.extend_from_slice(key);
+    to_hex(&sdv_sec::sha256(&message)[..4])
+}
+
+/// The fingerprints of the bench keys in `deploy/demo/dummy-keys.json` (`--dummy-keys`), so the
+/// screen can say when either side uses them.
+pub fn dummy_key_fingerprints() -> KeyFingerprints {
+    let keys: serde_json::Value =
+        serde_json::from_str(include_str!("../../../deploy/demo/dummy-keys.json"))
+            .expect("dummy-keys.json is valid JSON");
+    let hex = |name: &str| {
+        keys[name]
+            .as_str()
+            .and_then(from_hex)
+            .expect("dummy-keys.json holds hex keys")
+    };
+    let public = fingerprint(&hex("public_key_hex"));
+    KeyFingerprints {
+        mac: fingerprint(&hex("mac_key_hex")),
+        config_public: public.clone(),
+        fota_trusted: vec![public],
+    }
+}
+
+/// The public keys in an sdv-fota trust store (`<key id> <64 hex digits>` per line; `#` comments).
+/// Lines that do not parse are skipped: this is for display only, sdv-fota checks the file itself.
+pub fn trusted_key_fingerprints(text: &str) -> Vec<String> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with('#'))
+        .filter_map(|line| line.split_whitespace().nth(1))
+        .filter_map(from_hex)
+        .filter(|key| key.len() == 32)
+        .map(|key| fingerprint(&key))
+        .collect()
 }
 
 /// Bytes of the nonce the car sends in [`CarEvent::Session`].
@@ -181,6 +241,32 @@ pub fn open(key: &[u8], last: &mut u64, envelope: &Envelope) -> Result<CarComman
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn fingerprints_are_short_labelled_hashes_and_differ_per_key() {
+        let a = fingerprint(&[1; 32]);
+        assert_eq!(a.len(), 8);
+        assert_ne!(a, fingerprint(&[2; 32]));
+        // Labelled: not simply the start of SHA-256 of the key.
+        assert_ne!(a, to_hex(&sdv_sec::sha256(&[1; 32])[..4]));
+    }
+
+    #[test]
+    fn the_trust_store_is_read_like_sdv_fota_writes_it() {
+        let key = [9u8; 32];
+        let text = format!(
+            "# trusted\ndemo {}\n\nbroken zz\nshort abcd\n",
+            to_hex(&key)
+        );
+        assert_eq!(trusted_key_fingerprints(&text), vec![fingerprint(&key)]);
+    }
+
+    #[test]
+    fn the_dummy_fingerprints_match_the_dummy_key_file() {
+        let dummy = dummy_key_fingerprints();
+        assert_eq!(dummy.config_public, dummy.fota_trusted[0]);
+        assert_ne!(dummy.mac, dummy.config_public);
+    }
 
     #[test]
     fn a_command_recorded_on_an_earlier_connection_fails_on_a_new_one() {
