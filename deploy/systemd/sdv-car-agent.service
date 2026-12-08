@@ -1,0 +1,15 @@
+[Unit]
+Description=SDV live FOTA demo: car agent (driver input relay and updates)
+After=network-online.target sdv-fota-launcher.service
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=root
+Group=root
+ExecStart=/usr/bin/sdv-car-agent --config /etc/sdv-demo/agent.json
+Restart=always
+RestartSec=1
+
+[Install]
+WantedBy=multi-user.target

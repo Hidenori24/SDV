@@ -1,0 +1,425 @@
+//! Car agent for the live FOTA demo (runs on the Pi as root).
+//!
+//! - Connects to the update server's WebSocket (`ws://<pc>:8090/`) and reconnects every second.
+//! - Every command must carry a valid MAC and a newer counter (`sdv_demo::protocol::open`).
+//! - Sends the vehicle host an input datagram every 20 ms: the driver's latest command for 0.3 s,
+//!   otherwise "stop". While an update runs, driver commands are ignored.
+//! - Runs FW updates (`sdv-fota install`, launcher restart, watch the trial) and Config updates.
+//!
+//!     sdv-car-agent --config /etc/sdv-demo/agent.json
+
+use std::io::{self, ErrorKind};
+use std::net::TcpStream;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::mpsc::{self, Receiver, Sender};
+use std::sync::{Arc, Mutex};
+use std::thread;
+use std::time::{Duration, Instant};
+
+use sdv_demo::agent::{self, InputSender, System, UpdateSettings};
+use sdv_demo::protocol::{self, CarCommand, CarEvent, Envelope};
+use sdv_demo::relay::{input_packet, DriveRelay};
+use serde::Deserialize;
+use tungstenite::{Message, WebSocket};
+
+const DEADMAN: Duration = Duration::from_millis(300);
+const INPUT_PERIOD: Duration = Duration::from_millis(20);
+const STATUS_PERIOD: Duration = Duration::from_millis(500);
+const FOTA_STATUS_PERIOD: Duration = Duration::from_secs(5);
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct AgentConfig {
+    server_ws: String,
+    mac_key_file: PathBuf,
+    input_socket: PathBuf,
+    fota_program: String,
+    fota_state_root: PathBuf,
+    launcher_service: String,
+    health_program: String,
+    health_socket: PathBuf,
+    core_config: PathBuf,
+    config_public_key_hex: String,
+    max_speed_mps: f32,
+    config_schema: u32,
+    signal_if_version: u32,
+}
+
+struct Shared {
+    relay: DriveRelay,
+    updating: bool,
+    active_version: String,
+    trial_version: Option<String>,
+    config_generation: u32,
+}
+
+struct RealSystem;
+
+impl System for RealSystem {
+    fn run(&mut self, program: &str, args: &[String]) -> io::Result<(i32, String)> {
+        let output = Command::new(program).args(args).output()?;
+        let mut text = String::from_utf8_lossy(&output.stdout).into_owned();
+        text.push_str(&String::from_utf8_lossy(&output.stderr));
+        Ok((output.status.code().unwrap_or(-1), text))
+    }
+    fn fetch(&mut self, url: &str, dest: &Path) -> io::Result<()> {
+        let status = Command::new("curl")
+            .args(["-fsS", "--max-time", "30", "-o"])
+            .arg(dest)
+            .arg(url)
+            .status()?;
+        if status.success() {
+            Ok(())
+        } else {
+            Err(io::Error::other(format!("curl failed: {status}")))
+        }
+    }
+    fn read(&mut self, path: &Path) -> io::Result<String> {
+        std::fs::read_to_string(path)
+    }
+    fn write(&mut self, path: &Path, text: &str) -> io::Result<()> {
+        let tmp = PathBuf::from(format!("{}.tmp", path.display()));
+        std::fs::write(&tmp, text)?;
+        std::fs::rename(tmp, path)
+    }
+    fn sleep(&mut self, duration: Duration) {
+        thread::sleep(duration);
+    }
+}
+
+fn main() {
+    if let Err(error) = run() {
+        eprintln!("sdv-car-agent: {error}");
+        std::process::exit(1);
+    }
+}
+
+fn config_path() -> Result<PathBuf, String> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    match args.as_slice() {
+        [flag, path] if flag == "--config" => Ok(PathBuf::from(path)),
+        _ => Err("usage: sdv-car-agent --config <agent.json>".into()),
+    }
+}
+
+fn read_key(path: &Path) -> Result<Vec<u8>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let key = protocol::from_hex(text.trim()).ok_or("the MAC key file must hold hex")?;
+    if key.len() < 16 {
+        return Err("the MAC key must be at least 16 bytes".into());
+    }
+    Ok(key)
+}
+
+fn run() -> Result<(), String> {
+    let path = config_path()?;
+    let text = std::fs::read_to_string(&path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let config: AgentConfig =
+        serde_json::from_str(&text).map_err(|e| format!("invalid config: {e}"))?;
+    let key = read_key(&config.mac_key_file)?;
+    let public_key: [u8; 32] = protocol::from_hex(&config.config_public_key_hex)
+        .and_then(|bytes| bytes.try_into().ok())
+        .ok_or("config_public_key_hex must be 32 bytes of hex")?;
+    let settings = Arc::new(UpdateSettings {
+        fota_program: config.fota_program.clone(),
+        fota_state_root: config.fota_state_root.clone(),
+        launcher_service: config.launcher_service.clone(),
+        health_program: config.health_program.clone(),
+        health_socket: config.health_socket.clone(),
+        core_config: config.core_config.clone(),
+        config_public_key: public_key,
+        config_schema: config.config_schema,
+        signal_if_version: config.signal_if_version,
+        download_path: config.fota_state_root.join("incoming.sdvf"),
+        trial_timeout: Duration::from_secs(30),
+        config_health_timeout: Duration::from_secs(5),
+    });
+    let (active, trial) = agent::fota_status(&mut RealSystem, &settings);
+    let shared = Arc::new(Mutex::new(Shared {
+        relay: DriveRelay::new(DEADMAN, config.max_speed_mps),
+        updating: false,
+        active_version: active.unwrap_or_else(|| "unknown".into()),
+        trial_version: trial,
+        config_generation: 0,
+    }));
+    spawn_input_loop(Arc::clone(&shared), &config.input_socket)?;
+    let (events_tx, events_rx) = mpsc::channel::<CarEvent>();
+    let mut last_counter = 0u64;
+    loop {
+        match connect(&config.server_ws) {
+            Ok(mut socket) => {
+                eprintln!("sdv-car-agent: connected to {}", config.server_ws);
+                serve(
+                    &mut socket,
+                    &key,
+                    &mut last_counter,
+                    &shared,
+                    &settings,
+                    &events_tx,
+                    &events_rx,
+                );
+                eprintln!("sdv-car-agent: disconnected; the car keeps sending \"stop\"");
+            }
+            Err(error) => eprintln!(
+                "sdv-car-agent: cannot connect to {}: {error}",
+                config.server_ws
+            ),
+        }
+        if let Ok(mut state) = shared.lock() {
+            state.relay.release();
+        }
+        thread::sleep(Duration::from_secs(1));
+    }
+}
+
+fn spawn_input_loop(shared: Arc<Mutex<Shared>>, input_socket: &Path) -> Result<(), String> {
+    let mut sender = InputSender::new(input_socket)
+        .map_err(|e| format!("cannot create a datagram socket: {e}"))?;
+    thread::spawn(move || {
+        let mut sequence = 0u64;
+        let mut next = Instant::now();
+        loop {
+            let now = Instant::now();
+            let packet = {
+                let mut state = shared.lock().expect("state lock");
+                if state.updating {
+                    state.relay.release();
+                }
+                let frame = state.relay.frame(now);
+                sequence += 1;
+                input_packet(sequence, monotonic_ns(), frame, state.relay.speed())
+            };
+            sender.send(&packet);
+            next += INPUT_PERIOD;
+            let wait = next.saturating_duration_since(Instant::now());
+            if wait.is_zero() {
+                next = Instant::now();
+            }
+            thread::sleep(wait);
+        }
+    });
+    Ok(())
+}
+
+/// CLOCK_MONOTONIC in nanoseconds: the vehicle host compares input timestamps with this clock.
+fn monotonic_ns() -> u64 {
+    let mut ts = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: clock_gettime writes into the provided, valid timespec.
+    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
+    (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
+}
+
+fn connect(url: &str) -> Result<WebSocket<TcpStream>, String> {
+    let address = url
+        .strip_prefix("ws://")
+        .ok_or("server_ws must start with ws://")?
+        .split('/')
+        .next()
+        .unwrap_or_default()
+        .to_owned();
+    let stream = TcpStream::connect(&address).map_err(|e| e.to_string())?;
+    stream.set_nodelay(true).ok();
+    let (mut socket, _) = tungstenite::client(url, stream).map_err(|e| e.to_string())?;
+    socket
+        .send(Message::text(r#"{"role":"car"}"#))
+        .map_err(|e| e.to_string())?;
+    socket
+        .get_mut()
+        .set_read_timeout(Some(Duration::from_millis(50)))
+        .map_err(|e| e.to_string())?;
+    Ok(socket)
+}
+
+fn status_event(state: &Shared) -> CarEvent {
+    CarEvent::Status {
+        active_version: state.active_version.clone(),
+        trial_version: state.trial_version.clone(),
+        driving: state.relay.is_driving(),
+        speed_estimate: state.relay.speed(),
+        estop: state.relay.estop(),
+        config_generation: state.config_generation,
+        updating: state.updating,
+    }
+}
+
+fn send_event(socket: &mut WebSocket<TcpStream>, event: &CarEvent) -> bool {
+    let text = serde_json::to_string(event).expect("events always serialize");
+    socket.send(Message::text(text)).is_ok()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn serve(
+    socket: &mut WebSocket<TcpStream>,
+    key: &[u8],
+    last_counter: &mut u64,
+    shared: &Arc<Mutex<Shared>>,
+    settings: &Arc<UpdateSettings>,
+    events_tx: &Sender<CarEvent>,
+    events_rx: &Receiver<CarEvent>,
+) {
+    let mut last_status = Instant::now() - STATUS_PERIOD;
+    let mut last_fota_status = Instant::now();
+    loop {
+        while let Ok(event) = events_rx.try_recv() {
+            if !send_event(socket, &event) {
+                return;
+            }
+        }
+        let now = Instant::now();
+        if now.duration_since(last_fota_status) >= FOTA_STATUS_PERIOD {
+            last_fota_status = now;
+            let updating = shared.lock().map(|s| s.updating).unwrap_or(true);
+            if !updating {
+                let (active, trial) = agent::fota_status(&mut RealSystem, settings);
+                if let Ok(mut state) = shared.lock() {
+                    if let Some(active) = active {
+                        state.active_version = active;
+                    }
+                    state.trial_version = trial;
+                }
+            }
+        }
+        if now.duration_since(last_status) >= STATUS_PERIOD {
+            last_status = now;
+            let event = shared.lock().map(|state| status_event(&state));
+            if let Ok(event) = event {
+                if !send_event(socket, &event) {
+                    return;
+                }
+            }
+        }
+        match socket.read() {
+            Ok(Message::Text(text)) => {
+                let Ok(envelope) = serde_json::from_str::<Envelope>(text.as_str()) else {
+                    continue;
+                };
+                match protocol::open(key, last_counter, &envelope) {
+                    Ok(command) => handle(command, shared, settings, events_tx),
+                    Err(error) => {
+                        let _ = events_tx.send(CarEvent::Progress {
+                            step: protocol::Step::Rejected,
+                            detail: format!("指示を拒否しました（{error:?}）"),
+                        });
+                    }
+                }
+            }
+            Ok(Message::Close(_)) => return,
+            Ok(_) => {}
+            Err(tungstenite::Error::Io(error))
+                if error.kind() == ErrorKind::WouldBlock || error.kind() == ErrorKind::TimedOut => {
+            }
+            Err(_) => return,
+        }
+    }
+}
+
+fn handle(
+    command: CarCommand,
+    shared: &Arc<Mutex<Shared>>,
+    settings: &Arc<UpdateSettings>,
+    events_tx: &Sender<CarEvent>,
+) {
+    let now = Instant::now();
+    match command {
+        CarCommand::Drive {
+            throttle,
+            steer,
+            estop,
+        } => {
+            if let Ok(mut state) = shared.lock() {
+                if !state.updating || estop {
+                    state.relay.command(now, throttle, steer, estop);
+                }
+            }
+        }
+        CarCommand::Hello => {}
+        CarCommand::InstallFw {
+            package_url,
+            label,
+            version,
+        } => {
+            let Some(stationary) = begin_update(shared, events_tx) else {
+                return;
+            };
+            let (shared, settings, events) =
+                (Arc::clone(shared), Arc::clone(settings), events_tx.clone());
+            thread::spawn(move || {
+                let mut sink = |event: CarEvent| {
+                    let _ = events.send(event);
+                };
+                let _ = events.send(CarEvent::Progress {
+                    step: protocol::Step::Fetch,
+                    detail: format!("{label}（版番号 {version}）"),
+                });
+                agent::install_fw(
+                    &mut RealSystem,
+                    &settings,
+                    stationary,
+                    &package_url,
+                    &version,
+                    &mut sink,
+                );
+                finish_update(&shared, &settings, false);
+            });
+        }
+        CarCommand::ApplyConfig {
+            config_json,
+            signature_hex,
+        } => {
+            let Some(stationary) = begin_update(shared, events_tx) else {
+                return;
+            };
+            let (shared, settings, events) =
+                (Arc::clone(shared), Arc::clone(settings), events_tx.clone());
+            thread::spawn(move || {
+                let mut sink = |event: CarEvent| {
+                    let _ = events.send(event);
+                };
+                let outcome = agent::apply_config(
+                    &mut RealSystem,
+                    &settings,
+                    stationary,
+                    &config_json,
+                    &signature_hex,
+                    &mut sink,
+                );
+                finish_update(&shared, &settings, outcome == protocol::Step::Committed);
+            });
+        }
+    }
+}
+
+/// Mark an update as running. Returns whether the car was stationary, or None if one already runs.
+fn begin_update(shared: &Arc<Mutex<Shared>>, events_tx: &Sender<CarEvent>) -> Option<bool> {
+    let mut state = shared.lock().ok()?;
+    if state.updating {
+        let _ = events_tx.send(CarEvent::Progress {
+            step: protocol::Step::Rejected,
+            detail: "ほかの更新が進行中です".into(),
+        });
+        return None;
+    }
+    let stationary = state.relay.is_stationary(Instant::now());
+    state.updating = stationary;
+    Some(stationary)
+}
+
+fn finish_update(shared: &Arc<Mutex<Shared>>, settings: &UpdateSettings, config_committed: bool) {
+    let (active, trial) = agent::fota_status(&mut RealSystem, settings);
+    if let Ok(mut state) = shared.lock() {
+        state.updating = false;
+        if let Some(active) = active {
+            state.active_version = active;
+        }
+        state.trial_version = trial;
+        if config_committed {
+            state.config_generation += 1;
+        }
+    }
+}

@@ -61,6 +61,8 @@ jobs:
         run: cargo test --manifest-path ../sdv-picarx/Cargo.toml
       - name: cargo test (state relay to the browser, digital twin stage A)
         run: cargo test --manifest-path ../sdv-twin/Cargo.toml
+      - name: cargo test (live FOTA demo server and car agent)
+        run: cargo test --manifest-path ../sdv-demo/Cargo.toml
       - name: cargo test (host-only FOTA signing tools)
         run: cargo test --manifest-path ../sdv-fota/Cargo.toml --features host-signing
       - name: cargo check (allocator-free FOTA core)
@@ -83,13 +85,13 @@ jobs:
           components: rustfmt, clippy
       - name: rustfmt (all crates)
         run: |
-          for crate in sdv-core sdv-sec sdv-fota sdv-picarx sdv-twin; do
+          for crate in sdv-core sdv-sec sdv-fota sdv-picarx sdv-twin sdv-demo; do
             echo "== $crate"
             cargo fmt --manifest-path rust/$crate/Cargo.toml -- --check
           done
       - name: clippy (errors fail the job; warnings are tolerated for now, see CONTRIBUTING.md)
         run: |
-          for crate in sdv-core sdv-sec sdv-fota sdv-picarx sdv-twin; do
+          for crate in sdv-core sdv-sec sdv-fota sdv-picarx sdv-twin sdv-demo; do
             echo "== $crate"
             cargo clippy --manifest-path rust/$crate/Cargo.toml --all-targets
           done
