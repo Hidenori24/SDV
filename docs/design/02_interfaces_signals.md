@@ -13,11 +13,12 @@
 - throttle: float (0.0..1.0)
 - brake: float (0.0..1.0)
 - steer: float (-1.0..+1.0)
+- gear: enum (N, D, R)（ADR-0007）。運転者からは要求したギア。省略すると D。VCU はギアの切り替えを受け持ち、バスでは「いま駆動してよいギア」を送る（切り替えを待つあいだは N）
 - mode: enum (Manual, Demo, Replay) ※v1ではManual/Demoのみでも可
 
 ## ActuatorCmd（SWC出力）
 
-- drive_accel_cmd: float (m/s^2) もしくは drive_force_cmd (N)
+- drive_accel_cmd: float (m/s^2) もしくは drive_force_cmd (N)。符号つき：R では負（後ろ向き）
 - brake_decel_cmd: float (m/s^2) （正の値で減速量）
 - steer_angle_cmd: float (rad) （舵角）
 
@@ -54,7 +55,7 @@ Rust 実装では、上記の信号は ECU ごとの RTE に置かれ、ECU 間�
 
 | フレーム | 送信 → 受信 | 周期 | 内容 |
 |---|---|---|---|
-| DriverInput | VCU → Engine / Brake / Steering | 20 ms | throttle, brake, steer |
+| DriverInput | VCU → Engine / Brake / Steering | 20 ms | throttle, brake, steer, gear（ワイヤ形式 v2 で追加） |
 | Safety | VCU → Engine / Brake / Steering（バス）、Plant（直結） | 10 ms | estop, system_state |
 | Alive | Engine / Brake / Steering / Plant → VCU | 10 ms | 生存カウンタ |
 | VehicleState | Plant → VCU | 10 ms | t, x, y, yaw, v, yaw_rate, wheel_omega |

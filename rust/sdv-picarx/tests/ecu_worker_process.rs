@@ -93,6 +93,7 @@ fn request_engine_cycle(coordinator: &UnixDatagram, worker_path: &PathBuf, cycle
             throttle: 0.5,
             brake: 0.0,
             steer: 0.0,
+            ..DriverInput::default()
         }),
     ];
     let mut request = [0; WORKER_DATAGRAM_MAX_SIZE];

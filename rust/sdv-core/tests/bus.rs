@@ -136,6 +136,7 @@ fn a_frame_to_several_receivers_is_delivered_to_each() {
             throttle: 0.5,
             brake: 0.0,
             steer: 0.0,
+            ..DriverInput::default()
         }),
     );
     let got = bus.deliver(0);

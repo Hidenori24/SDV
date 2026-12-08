@@ -395,6 +395,7 @@ fn three_worker_processes_match_in_process_vehicle_runtime_for_multiple_cycles()
             throttle: if tick % 50 < 25 { 0.35 } else { 0.0 },
             brake: if tick % 50 < 25 { 0.0 } else { 0.15 },
             steer: if tick % 40 < 20 { 0.1 } else { -0.1 },
+            ..DriverInput::default()
         };
         let state = VehicleState {
             t: tick as f32 * 0.01,
@@ -441,6 +442,7 @@ fn external_worker_services_are_ready_and_match_in_process_runtime() {
             throttle: if tick % 40 < 20 { 0.3 } else { 0.0 },
             brake: if tick % 40 < 20 { 0.0 } else { 0.12 },
             steer: if tick % 32 < 16 { 0.08 } else { -0.08 },
+            ..DriverInput::default()
         };
         let state = VehicleState {
             t: tick as f32 * 0.01,
@@ -520,6 +522,7 @@ fn candidate_shadow_is_validated_but_never_changes_active_runtime_output() {
             throttle: 0.25,
             brake: 0.0,
             steer: 0.03,
+            ..DriverInput::default()
         };
         let state = VehicleState {
             t: tick as f32 * 0.01,
@@ -1476,7 +1479,7 @@ if '{mode}' == 'startup-fail' and ecu == 'brake':
     os.chmod(worker, 0o644)
 
 def wire_frame(kind, payload):
-    frame = b'SDVW' + bytes((1, kind, len(payload))) + payload
+    frame = b'SDVW' + bytes(({wire_version}, kind, len(payload))) + payload
     return frame + struct.pack('<I', zlib.crc32(frame) & 0xffffffff)
 
 while True:
@@ -1510,7 +1513,8 @@ while True:
         response.extend(struct.pack('<I', zlib.crc32(response) & 0xffffffff))
         s.send(response)
         open(worker + '.replied', 'wb').close()
-"#
+"#,
+        wire_version = sdv_core::bus::FRAME_WIRE_VERSION,
     );
     fs::write(&path, source).unwrap();
     fs::set_permissions(&path, fs::Permissions::from_mode(0o700)).unwrap();

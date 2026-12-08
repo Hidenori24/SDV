@@ -16,7 +16,9 @@ impl EngineSwc {
     }
     pub fn main_10ms(&self, rte: &mut Rte) {
         let estop = rte.estop_active();
-        rte.cmd.drive_accel_cmd = compute_drive_accel(rte.input.throttle, estop, &self.params);
+        // `input.gear` is the gear the VCU lets drive: N while a change waits (ADR-0007).
+        rte.cmd.drive_accel_cmd = compute_drive_accel(rte.input.throttle, estop, &self.params)
+            * rte.input.gear.direction();
     }
 }
 

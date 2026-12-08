@@ -3,6 +3,8 @@
 #include "mock_rte.h"
 #include "rte/rte.h"
 #include "model/engine_model.h"
+#include "model/gear_model.h"
+#include "swc/engine_swc.h"
 
 using Catch::Matchers::WithinAbs;
 
@@ -193,4 +195,45 @@ TEST_CASE("EngineSWC: negative throttle is clamped to zero", "[engine_swc]") {
     // Verify: negative throttle should be clamped to 0.0, so accel = 0.0
     auto cmd = Mock_Rte_Written_ActuatorCmd();
     REQUIRE(cmd.drive_accel_cmd == 0.0f);
+}
+
+// ============================================================
+// Gear (ADR-0007), with the real Engine SWC and RTE
+// ============================================================
+
+namespace {
+float RunEngine(Model::Gear gear, float throttle, float v, int ticks) {
+    Rte::DriverInput in{};
+    in.throttle = throttle;
+    in.gear = gear;
+    Rte::Rte_Write_DriverInput(in);
+    Rte::VehicleState vs{};
+    vs.v = v;
+    Rte::Rte_Write_VehicleState(vs);
+    for (int i = 0; i < ticks; ++i) Swc::Engine::Main10ms(0.01);
+    return Rte::Rte_Read_ActuatorCmd().drive_accel_cmd;
+}
+} // namespace
+
+TEST_CASE("EngineSWC: the gear sets the drive direction", "[engine_swc][gear]") {
+    Rte::InitDefaults();
+    Swc::Engine::Init();
+    REQUIRE_THAT(RunEngine(Model::Gear::D, 0.5f, 0.0f, 1), WithinAbs(1.0f, 0.01f));
+
+    Swc::Engine::Init();
+    REQUIRE(RunEngine(Model::Gear::N, 0.5f, 0.0f, 1) == 0.0f);
+
+    Swc::Engine::Init();
+    REQUIRE_THAT(RunEngine(Model::Gear::R, 0.5f, 0.0f, 1), WithinAbs(-1.0f, 0.01f));
+}
+
+TEST_CASE("EngineSWC: D to R drives nothing until stopped for the hold time", "[engine_swc][gear]") {
+    Rte::InitDefaults();
+    Swc::Engine::Init();
+    REQUIRE(RunEngine(Model::Gear::D, 0.5f, 0.0f, 1) > 0.0f);
+    // Rolling forwards: R waits, and D no longer drives.
+    REQUIRE(RunEngine(Model::Gear::R, 0.5f, 0.5f, 10) == 0.0f);
+    // Stopped, but not long enough yet.
+    REQUIRE(RunEngine(Model::Gear::R, 0.5f, 0.0f, 49) == 0.0f);
+    REQUIRE_THAT(RunEngine(Model::Gear::R, 0.5f, 0.0f, 1), WithinAbs(-1.0f, 0.01f));
 }

@@ -62,6 +62,7 @@ impl From<InputFrame> for PlatformInputs {
                 throttle: frame.throttle,
                 brake: frame.brake,
                 steer: frame.steer,
+                ..DriverInput::default()
             },
             vehicle: VehicleState {
                 t: frame.vehicle.t,

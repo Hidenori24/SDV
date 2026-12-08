@@ -1,6 +1,8 @@
 #pragma once
 #include <cstdint>
 
+#include "model/gear_model.h"
+
 namespace Rte {
 
 enum class SystemState : uint8_t {
@@ -13,6 +15,7 @@ struct DriverInput {
     float throttle = 0.0f; // 0..1
     float brake    = 0.0f; // 0..1
     float steer    = 0.0f; // -1..1
+    Model::Gear gear = Model::Gear::D; // requested gear (ADR-0007); D keeps older inputs driving forward
 };
 
 struct ActuatorCmd {

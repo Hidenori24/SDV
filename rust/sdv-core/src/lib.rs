@@ -123,6 +123,24 @@ pub extern "C" fn sdv_set_input(throttle: f32, brake: f32, steer: f32) {
     });
 }
 
+/// Requested gear (ADR-0007): 0 N, 1 D, 2 R. Anything else is ignored.
+#[no_mangle]
+pub extern "C" fn sdv_set_gear(gear: i32) {
+    let gear = match gear {
+        0 => model::Gear::N,
+        1 => model::Gear::D,
+        2 => model::Gear::R,
+        _ => return,
+    };
+    with_sim(|s| s.input_mut().gear = gear);
+}
+
+/// Engaged gear (0 N, 1 D, 2 R); it differs from the requested one while a change waits.
+#[no_mangle]
+pub extern "C" fn sdv_gear() -> i32 {
+    with_sim(|s| s.gear() as i32)
+}
+
 #[no_mangle]
 pub extern "C" fn sdv_set_estop(on: i32) {
     with_sim(|s| s.set_estop_request(on != 0));

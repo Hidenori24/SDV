@@ -7,10 +7,12 @@
 //!   "events": [ {"at_s": 3.0, "action": "stall", "target": "steering"} ] }
 //! ```
 //! - the input at time `t` is the first step with `t < until_s`, else `after` (all zero by default)
+//! - a step or `after` may set `"gear": "N" | "D" | "R"` (ADR-0007); it is D when left out
 //! - events fire once when the simulated time (the plant's clock, which freezes if the plant is stalled)
 //!   reaches `at_s`; they are what `sdv_sim --stall` does on the C++ side, plus E-Stop and bus faults
 
 use crate::config::ConfigError;
+use crate::model::Gear;
 use crate::rte::DriverInput;
 use serde::{Deserialize, Serialize};
 
@@ -19,12 +21,33 @@ pub const MAX_STEPS: usize = 64;
 pub const MAX_EVENTS: usize = 64;
 pub const MAX_TIME_S: f32 = 3600.0;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
+fn drive_gear() -> Gear {
+    Gear::D
+}
+
+fn is_drive_gear(gear: &Gear) -> bool {
+    *gear == Gear::D
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct Level {
     pub throttle: f32,
     pub brake: f32,
     pub steer: f32,
+    #[serde(skip_serializing_if = "is_drive_gear")]
+    pub gear: Gear,
+}
+
+impl Default for Level {
+    fn default() -> Self {
+        Self {
+            throttle: 0.0,
+            brake: 0.0,
+            steer: 0.0,
+            gear: Gear::D,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
@@ -37,6 +60,8 @@ pub struct Step {
     pub brake: f32,
     #[serde(default)]
     pub steer: f32,
+    #[serde(default = "drive_gear", skip_serializing_if = "is_drive_gear")]
+    pub gear: Gear,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -110,6 +135,7 @@ impl Scenario {
             throttle,
             brake,
             steer,
+            gear: Gear::D,
         };
         Self {
             name: "demo".into(),
@@ -124,14 +150,20 @@ impl Scenario {
 
     /// Driver input at simulated time `t` (clamped to the valid ranges).
     pub fn input_at(&self, t: f32) -> DriverInput {
-        let (throttle, brake, steer) = match self.steps.iter().find(|s| t < s.until_s) {
-            Some(s) => (s.throttle, s.brake, s.steer),
-            None => (self.after.throttle, self.after.brake, self.after.steer),
+        let (throttle, brake, steer, gear) = match self.steps.iter().find(|s| t < s.until_s) {
+            Some(s) => (s.throttle, s.brake, s.steer, s.gear),
+            None => (
+                self.after.throttle,
+                self.after.brake,
+                self.after.steer,
+                self.after.gear,
+            ),
         };
         DriverInput {
             throttle: throttle.clamp(0.0, 1.0),
             brake: brake.clamp(0.0, 1.0),
             steer: steer.clamp(-1.0, 1.0),
+            gear,
         }
     }
 

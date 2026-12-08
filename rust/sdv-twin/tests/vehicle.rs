@@ -47,6 +47,7 @@ fn telemetry(cycle: u64, apply_ok: bool) -> VehicleTelemetry {
             throttle: 0.25,
             brake: 0.0,
             steer: -0.5,
+            ..DriverInput::default()
         },
         vehicle: VehicleState {
             t: 0.0,
