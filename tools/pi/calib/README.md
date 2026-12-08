@@ -60,6 +60,7 @@ tools/pi/calib/probe.py --steer -1
 
 - `--steer 1` で前輪が**右**に切れなければ、向きを反転します: `set.py vehicle.steering_direction -1`
   （ここでは `steer` の正を右とします。シミュレータでの向きと合わせるのは、このあとの確認で行います）
+- 5° や 10° では、前輪の動きはかなり小さいです。向きが見えにくければ、先に 20° にして確かめます（`set.py vehicle.max_steering_servo_degrees 20`）
 - `max_steering_servo_degrees` を 5 → 10 → 15° と少しずつ増やし、そのたびに `--steer 1` と `--steer -1` を送ります
 - 前輪が機械の端に当たる、またはサーボが「ジー」と鳴り続けたら行き過ぎです。そこから数度戻した値にします
 - 中立の角度の絶対値と、端までの角度の合計は 90° までです（`set.py` が確かめます）
@@ -68,26 +69,38 @@ tools/pi/calib/probe.py --steer -1
 
 ここから後輪が回ります。**タイヤが浮いていることを、もう一度確かめます。**
 
+駆動の強さは、次の掛け算で決まります（`picarx.calib.json` の値のとき）。
+
+- 強さ ＝ スロットル × `max_forward_power`
+- デューティ ＝ `minimum_duty` ＋ 強さ ×（`maximum_duty` − `minimum_duty`）
+
+`max_forward_power` が小さいと、スロットルを上げても、デューティはほとんど上がりません（2026-12-01 の実機では、0.2 × 0.3 × 0.3 で約 1.8% になり、後輪は回りませんでした）。較正の間は、**`max_forward_power` を 1 にして、`minimum_duty` と `maximum_duty` を同じ値にそろえます。** するとデューティは、その値そのものになります。
+
 ```sh
-tools/pi/calib/set.py motor.maximum_duty 0.3
-tools/pi/calib/set.py vehicle.max_forward_power 0.3
-tools/pi/calib/probe.py --throttle 0.2 --seconds 2
+tools/pi/calib/set.py vehicle.max_forward_power 1.0
+tools/pi/calib/set.py motor.maximum_duty 0.4
+tools/pi/calib/set.py motor.minimum_duty 0.4
+tools/pi/calib/probe.py --throttle 0.1 --seconds 2      # デューティ 40%
 ```
 
 - 後輪が 2 つとも前に回れば合っています
 - 左の後輪が逆に回るなら `set.py motor.left_forward_high false`（`true` なら `false`、`false` なら `true` にする）。右も同じく `motor.right_forward_high`
 - 片方が回らないときは、MOTOR 1 / MOTOR 2 の線を見ます
+- 40% でも回らないときは、HAT の電池の残量を見ます（残量のランプが少ないと、モーターに力が出ません）
 
 ## 4. 回り始める強さ（minimum_duty）と上限（maximum_duty）
 
+`minimum_duty` と `maximum_duty` を同じ値のまま、少しずつ変えて、後輪がゆっくり回り始める値を探します。`set.py` は `minimum_duty ≤ maximum_duty` でない値を拒むので、**下げるときは `minimum_duty` から、上げるときは `maximum_duty` から**変えます。
+
 ```sh
-tools/pi/calib/set.py motor.minimum_duty 0.05
-tools/pi/calib/probe.py --throttle 0.05 --seconds 2
+tools/pi/calib/set.py motor.minimum_duty 0.3
+tools/pi/calib/set.py motor.maximum_duty 0.3
+tools/pi/calib/probe.py --throttle 0.1 --seconds 2
 ```
 
-- 小さなスロットルで後輪が回らなければ、`minimum_duty` を 0.05 ずつ上げます。後輪がゆっくり回り始めた値を `minimum_duty` にします
-- `maximum_duty` は、机の上で試すうちは 0.3〜0.5 にしておきます（大きくすると、床に置いたときに速すぎます）
-- `max_forward_power` は、全体の上限です。最初に床で走らせるときは 0.3 くらいから始めます
+- 回り始めた値を `minimum_duty` にします
+- `maximum_duty` は、`minimum_duty` より 0.1〜0.2 大きい値から始めます（机の上で試すうちは控えめに）
+- 最後に `max_forward_power` を、床で走らせるときの上限にします。最初は 0.3 くらいから始めます
 
 ## 5. 止まることを確かめる
 
