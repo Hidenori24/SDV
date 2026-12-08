@@ -109,7 +109,8 @@ tools/      図の生成・可視化・説明動画の生成などの補助ス�
 - [docs/adr/ADR-0003-config-nvm.md](docs/adr/ADR-0003-config-nvm.md) : Config / NVM（更新とロールバック）
 - [docs/adr/ADR-0004-cpp-rust-boundary.md](docs/adr/ADR-0004-cpp-rust-boundary.md) : C++ と Rust の境界（実機に載るソフトは何で書くか。**Proposed**、決めてほしいことあり）
 - [docs/adr/ADR-0005-fota.md](docs/adr/ADR-0005-fota.md) : FOTA（ECU ソフトの更新・署名検証・試験適用・ロールバック）
-- [docs/adr/ADR-0006-twin-remote-drive.md](docs/adr/ADR-0006-twin-remote-drive.md) : デジタルツイン段階 B（PC の操作で、シミュレーションと実機を同じように動かす。認証・1 人だけ・デッドマン。**Proposed**、実機の部分は決めてほしいことあり）
+- [docs/adr/ADR-0006-twin-remote-drive.md](docs/adr/ADR-0006-twin-remote-drive.md) : デジタルツイン段階 B（PC の操作で、シミュレーションと実機を同じように動かす。認証・1 人だけ・デッドマン。**Accepted**（2026-12-08））
+- [docs/adr/ADR-0007-reverse.md](docs/adr/ADR-0007-reverse.md) : 後退（向きは Pi が決め、止まってからだけ切り替える。後退の上限は前進より低く。**Proposed**、実機の部分は決めてほしいことあり）
 - [docs/design/fota-pi5-operations.md](docs/design/fota-pi5-operations.md) : Pi 5 FOTA運用。positional launcherはvehicle root専用、ECU target-aware launchはactive slot専用
 - [rust/README.md](rust/README.md) : Rust 実装の構成・WASM API
 - [rust/sdv-sec/README.md](rust/sdv-sec/README.md) : 通信の基礎ライブラリ（SHA-256・Ed25519 検証・フレーム MAC、C ABI）
