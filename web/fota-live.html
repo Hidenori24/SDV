@@ -45,7 +45,8 @@ label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-si
         <span id="driveState" class="pill">停止中</span>
       </div>
       <div class="metrics" style="margin-top:12px">
-        <div class="metric"><span>推定速度（測っていない）</span><strong id="speed">0.00 m/s</strong></div>
+        <div class="metric"><span id="speedLabel">速度（予測）</span><strong id="speed">0.00 m/s</strong></div>
+        <div class="metric"><span>前までの距離</span><strong id="range">—</strong></div>
         <div class="metric"><span>E-Stop</span><strong id="estopState">—</strong></div>
         <div class="metric"><span>更新中</span><strong id="updating">—</strong></div>
       </div>

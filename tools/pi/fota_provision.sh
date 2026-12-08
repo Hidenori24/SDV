@@ -17,6 +17,10 @@ CALIB=${SDV_CALIB_CONFIG:-$HOME/picarx-calib.json}
 MAX_FORWARD_POWER=${SDV_MAX_FORWARD_POWER:-0.3}
 # The highest limit the live screen may set later ("出力の上限"). The car refuses anything above it.
 MAX_FORWARD_POWER_CEILING=${SDV_MAX_FORWARD_POWER_CEILING:-0.6}
+# The front ultrasonic sensor as "<trigger line>:<echo line>" (#161), e.g. SDV_ULTRASONIC=27:22. Check the
+# lines first with: rust/sdv-picarx/target/release/sdv-picarx-ultrasonic --trigger 27 --echo 22
+# Empty: no sensor, the speed is predicted from the commands only.
+ULTRASONIC=${SDV_ULTRASONIC:-}
 IMAGES=${SDV_DEMO_IMAGES:-$HOME/sdv-demo-images}
 SERVER="" PUBLIC_KEY="" MAC_KEY=""
 while [ $# -gt 0 ]; do
@@ -35,6 +39,7 @@ python3 -c "import sys; c, g = float(sys.argv[1]), float(sys.argv[2]); sys.exit(
 [ -n "$SERVER" ] && [ -n "$PUBLIC_KEY" ] && [ -n "$MAC_KEY" ] || fail "--server, --public-key and --mac-key are required (see --help)"
 [[ "$PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]] || fail "--public-key must be 64 hex digits"
 [[ "$MAC_KEY" =~ ^[0-9a-fA-F]{32,}$ ]] || fail "--mac-key must be at least 32 hex digits"
+[ -z "$ULTRASONIC" ] || [[ "$ULTRASONIC" =~ ^[0-9]+:[0-9]+$ ]] || fail "SDV_ULTRASONIC must be <trigger>:<echo>, e.g. 27:22"
 findmnt --mountpoint /var/lib/sdv-fota >/dev/null || fail "/var/lib/sdv-fota is not mounted (pi_bringup.md, stage 1)"
 [ -f "$CALIB" ] || fail "$CALIB is missing (tools/pi/calib)"
 for f in "$IMAGES/sdv-picarx-1.0" "$ROOT/rust/sdv-fota/target/release/sdv-fota" "$ROOT/rust/sdv-fota/target/release/sdv-fota-launcher" \
@@ -110,12 +115,23 @@ echo "== 5. the car agent"
 sudo install -d -o root -g root -m 0700 /etc/sdv-demo
 printf '%s\n' "$MAC_KEY" | sudo tee /etc/sdv-demo/mac.key >/dev/null
 sudo chmod 0600 /etc/sdv-demo/mac.key
-python3 - "$ROOT/deploy/demo/agent.example.json" "$SERVER" "$PUBLIC_KEY" "$TMP/agent.json" "$MAX_FORWARD_POWER_CEILING" <<'PY'
+python3 - "$ROOT/deploy/demo/agent.example.json" "$SERVER" "$PUBLIC_KEY" "$TMP/agent.json" "$MAX_FORWARD_POWER_CEILING" "$ULTRASONIC" "$TMP/vehicle.json" <<'PY'
 import json, sys
 agent = json.load(open(sys.argv[1]))
 agent["server_ws"] = f"ws://{sys.argv[2]}:8090/"
 agent["config_public_key_hex"] = sys.argv[3]
 agent["max_forward_power_ceiling"] = float(sys.argv[5])
+if sys.argv[6]:
+    trigger, echo = (int(x) for x in sys.argv[6].split(":"))
+    vehicle = json.load(open(sys.argv[7]))
+    taken = {vehicle["left_direction_line"], vehicle["right_direction_line"]}
+    if trigger == echo or {trigger, echo} & taken:
+        sys.exit(f"fota_provision: ultrasonic lines {trigger}:{echo} must differ from each other and from the motor direction lines {sorted(taken)}")
+    agent["ultrasonic"] = {"gpio_chip": vehicle["gpio_chip"], "trigger_line": trigger, "echo_line": echo}
+    print(f"  ultrasonic sensor: trigger {trigger}, echo {echo} on {vehicle['gpio_chip']}")
+else:
+    agent.pop("ultrasonic", None)
+    print("  no ultrasonic sensor (SDV_ULTRASONIC): the speed is predicted from the commands only")
 json.dump(agent, open(sys.argv[4], "w"), indent=2)
 PY
 sudo install -o root -g root -m 0600 "$TMP/agent.json" /etc/sdv-demo/agent.json

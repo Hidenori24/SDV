@@ -92,6 +92,13 @@ pub enum CarEvent {
         /// The highest limit the car accepts from the screen.
         #[serde(default)]
         max_forward_power_ceiling: Option<f32>,
+        /// Where `speed_estimate` comes from: `measured` (front ultrasonic sensor) or `predicted`
+        /// (from the commands only). Absent from older cars.
+        #[serde(default)]
+        speed_source: Option<String>,
+        /// The distance to whatever is ahead (m), while the sensor has a fresh reading.
+        #[serde(default)]
+        range_m: Option<f32>,
     },
     Progress {
         step: Step,

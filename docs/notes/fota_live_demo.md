@@ -53,10 +53,20 @@ PC で、Pi のイメージを取ってきます:
 scp '<ユーザー>@sdv-pi.local:sdv-demo-images/sdv-picarx-*' demo-images/
 ```
 
+**前の超音波センサーで速度を測る（任意。#161）**: 先に配線を確かめます。Robot HAT の D2（トリガ）・D3（エコー）は、Pi 5 では 27・22 の見込みです（未確認）。手をセンサーの前で動かして、距離が追いかければ合っています:
+
+```sh
+rust/sdv-picarx/target/release/sdv-picarx-ultrasonic --trigger 27 --echo 22 --count 30
+```
+
+合っていれば、下の `fota_provision.sh` の前に `SDV_ULTRASONIC=27:22` を付けます（付けなければ、速度は指令からの予測だけ）。画面の速度の見出しが「速度（超音波で測定）」になり、前までの距離が出ます。**タイヤを浮かせて走らせると、測った速度は 0 のまま**です（車は地面に対して動いていない）。更新の前の「止まっている」の判定にも、測った値が使われます。
+
 較正の `tools/pi/calib/host.sh` が動いていれば止めてから（同じ GPIO を使うため）、Pi で、PC に表示されたコマンドを打ちます:
 
 ```sh
 tools/pi/fota_provision.sh --server <PC の IP> --public-key <hex> --mac-key <hex>
+# 超音波センサーも使うとき:
+SDV_ULTRASONIC=27:22 tools/pi/fota_provision.sh --server <PC の IP> --public-key <hex> --mac-key <hex>
 ```
 
 - 実行用のユーザー `sdv-app`、`/usr/bin` の道具、`/etc/sdv-picarx/vehicle.json`（較正の値。駆動の上限も較正の `max_forward_power` のまま）、最初のイメージ（v1.0 を slot a）、公開鍵、systemd（launcher とエージェント）を入れます
