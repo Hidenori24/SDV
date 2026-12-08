@@ -90,6 +90,21 @@ rust/sdv-demo/target/release/sdv-demo-server --config demo-server.json
 - Mac では、初回に「受信接続を許可しますか」と聞かれます。**許可**します（Pi と見ている人の端末からつなぐため）
 - 同じネットワークの端末のブラウザで `http://<PC の IP>:8080/` を開きます。「サーバ: 接続」「車: 接続」になれば準備完了です
 
+### 4. あとで Pi のソフトを新しくする（PC から。Linux の PC）
+
+PC で `git pull` したら、Pi に入らずに、Pi の FOTA の外にあるソフト（車のエージェント、`sdv-fota`、launcher、health、systemd のユニットと設定）を新しくできます:
+
+```sh
+tools/demo/update_pi.sh --pi <ユーザー>@<Pi の IP>
+```
+
+- PC でクロスビルドし（`tools/demo/build_pi_images.sh --tools`）、`ssh` で Pi の `~/sdv-bundle` に送って、そこで `fota_provision.sh` を打ちます。Pi で sudo のパスワードを聞かれます
+- **Pi でのビルドも `git pull` も要りません**（Pi に Rust の道具が無くても動きます）
+- PC のアドレスと鍵は、PC の `demo-server.json` と `demo-keys/` から取ります（`server_setup.sh` のあと）。アドレスを変えるなら `--address`
+- 超音波センサーの線は、Pi に入っているものを引き継ぎます（変えるなら `SDV_ULTRASONIC=27:22`、外すなら `SDV_ULTRASONIC=`）。出力の上限と較正も、入っているものが残ります
+- 車両アプリ（スロットのイメージ）は、今までどおり画面から FOTA で入れ替えます。ここで送るイメージは、FOTA をまだ初期化していない Pi にだけ使います
+- MAC の鍵は、`ssh` のコマンドの引数で Pi に渡ります（Pi の上では一瞬 `ps` に見えます）。台の上で使う前提です
+
 ## デモの順番（例）
 
 **最初は、タイヤを浮かせて通します。** HAT の電源スイッチに手が届くようにしておきます。
