@@ -30,7 +30,8 @@ use sdv_core::runtime::VehicleActuation;
 pub trait RobotHat {
     type Error;
     fn set_steering_degrees(&mut self, angle: f32) -> Result<(), Self::Error>;
-    fn set_forward_power(&mut self, power: f32) -> Result<(), Self::Error>;
+    /// Rear motor power in -1..=1: positive drives forwards, negative backwards (ADR-0007).
+    fn set_drive_power(&mut self, power: f32) -> Result<(), Self::Error>;
     fn stop_motors(&mut self) -> Result<(), Self::Error>;
 }
 
@@ -49,7 +50,7 @@ pub struct Calibration {
     pub steering_center_degrees: f32,
     /// Either 1.0 or -1.0, according to the installed steering linkage.
     pub steering_direction: f32,
-    /// Maximum normalized forward power, in 0..=1.
+    /// Maximum normalized drive power, in 0..=1. It limits reversing too (ADR-0007).
     pub max_forward_power: f32,
 }
 
@@ -128,13 +129,14 @@ impl<I: InputSource, H: RobotHat> VehiclePlatform for PiCarX<I, H> {
             + (command.steer_angle_cmd / self.calibration.max_steering_rad).clamp(-1.0, 1.0)
                 * self.calibration.max_steering_servo_degrees
                 * self.calibration.steering_direction;
+        // Signed: R makes the drive negative, and the same limit applies both ways (ADR-0007).
         let power = (command.drive_accel_cmd / self.calibration.max_drive_accel_mps2)
-            .clamp(0.0, 1.0)
+            .clamp(-1.0, 1.0)
             * self.calibration.max_forward_power;
         self.hat
             .set_steering_degrees(steering)
             .map_err(Error::Hardware)?;
-        self.hat.set_forward_power(power).map_err(Error::Hardware)
+        self.hat.set_drive_power(power).map_err(Error::Hardware)
     }
 
     fn stop(&mut self) -> Result<(), Self::Error> {
@@ -167,7 +169,7 @@ mod tests {
             self.steer = v;
             Ok(())
         }
-        fn set_forward_power(&mut self, v: f32) -> Result<(), Self::Error> {
+        fn set_drive_power(&mut self, v: f32) -> Result<(), Self::Error> {
             self.power = v;
             Ok(())
         }
@@ -201,6 +203,23 @@ mod tests {
         .unwrap();
         assert_eq!(car.hardware().power, 0.2);
         assert_eq!(car.hardware().steer, -23.0);
+    }
+
+    #[test]
+    fn reverse_drive_is_negative_power_with_the_same_limit() {
+        let mut car = PiCarX::new(Inputs, Hat::default(), calibration()).unwrap();
+        for (drive, power) in [(-1.0, -0.1), (-4.0, -0.2)] {
+            car.apply(VehicleActuation {
+                command: ActuatorCmd {
+                    drive_accel_cmd: drive,
+                    brake_decel_cmd: 0.0,
+                    steer_angle_cmd: 0.0,
+                },
+                safety: Safety::default(),
+            })
+            .unwrap();
+            assert_eq!(car.hardware().power, power);
+        }
     }
 
     #[test]

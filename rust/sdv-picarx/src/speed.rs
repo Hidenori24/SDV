@@ -3,12 +3,14 @@
 //!
 //! The PiCar-X has no wheel encoder. Two sources are combined:
 //!
-//! - **Prediction**: a first-order lag from the commanded throttle towards
-//!   `max_speed_mps * throttle` (the same model the car agent used before). It never knows whether
+//! - **Prediction**: a first-order lag from the commanded drive towards
+//!   `max_speed_mps * drive` (the same model the car agent used before). The drive is signed: the
+//!   throttle times the gear's direction, so reversing predicts a negative speed (ADR-0007). It never knows whether
 //!   the car really moves: with the tyres off the ground it predicts motion while the car stands.
 //! - **Measurement**: the front ultrasonic sensor gives the distance to whatever is ahead. While
 //!   driving straight towards something within range, the distance falls at the car's speed over the
-//!   ground. A least-squares line through the last samples gives that closing speed.
+//!   ground. A least-squares line through the last samples gives that closing speed. Reversing away
+//!   from it, the distance grows and the measured speed is negative.
 //!
 //! When a fresh measurement exists it dominates, and the prediction is pulled towards it so it does
 //! not drift. Otherwise the prediction is reported as such. Callers must show the source: a
@@ -89,10 +91,11 @@ impl Default for SpeedParams {
 /// The current estimate.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SpeedEstimate {
-    /// Speed over the ground (m/s, >= 0).
+    /// Speed over the ground (m/s), negative while reversing.
     pub speed_mps: f32,
     pub source: SpeedSource,
-    /// The last measured closing speed (m/s) while it is fresh. Can be slightly negative (noise).
+    /// The last measured closing speed (m/s) while it is fresh: negative while reversing (or, near
+    /// standstill, from noise).
     pub measured_mps: Option<f32>,
     /// The last distance ahead (m) while it is fresh.
     pub range_m: Option<f32>,
@@ -121,15 +124,17 @@ impl SpeedEstimator {
         &self.params
     }
 
-    /// Advance the prediction by `dt_s` with the throttle actually sent (0 while stopped).
-    pub fn predict(&mut self, dt_s: f32, throttle: f32, now_ns: u64) {
-        let target = self.params.max_speed_mps * throttle.clamp(0.0, 1.0);
+    /// Advance the prediction by `dt_s` with the drive actually sent, in -1..=1: the throttle times
+    /// the gear's direction (negative backwards), 0 while stopped or in N.
+    pub fn predict(&mut self, dt_s: f32, drive: f32, now_ns: u64) {
+        let target = self.params.max_speed_mps * drive.clamp(-1.0, 1.0);
         let alpha = (dt_s / self.params.time_constant_s.max(1e-3)).clamp(0.0, 1.0);
         self.predicted += (target - self.predicted) * alpha;
         // A fresh measurement keeps the prediction honest (no drift while the tyres spin in the air).
         if let Some((measured, _)) = self.fresh_measurement(now_ns) {
             let w = self.params.measurement_weight;
-            self.predicted = w * measured.max(0.0) + (1.0 - w) * self.predicted;
+            self.predicted =
+                w * same_direction(measured, self.predicted) + (1.0 - w) * self.predicted;
         }
     }
 
@@ -214,14 +219,17 @@ impl SpeedEstimator {
             Some((measured, _)) => {
                 let w = self.params.measurement_weight;
                 SpeedEstimate {
-                    speed_mps: (w * measured + (1.0 - w) * self.predicted).max(0.0),
+                    speed_mps: same_direction(
+                        w * measured + (1.0 - w) * self.predicted,
+                        self.predicted,
+                    ),
                     source: SpeedSource::Measured,
                     measured_mps: Some(measured),
                     range_m: fresh_range.map(|r| r.distance_m),
                 }
             }
             None => SpeedEstimate {
-                speed_mps: self.predicted.max(0.0),
+                speed_mps: self.predicted,
                 source: SpeedSource::Predicted,
                 measured_mps: None,
                 range_m: fresh_range.map(|r| r.distance_m),
@@ -234,6 +242,16 @@ impl SpeedEstimator {
     pub fn measured_stationary(&self, now_ns: u64, threshold_mps: f32) -> Option<bool> {
         self.fresh_measurement(now_ns)
             .map(|(measured, _)| measured.abs() <= threshold_mps)
+    }
+}
+
+/// `value` limited to the direction the car was driven in (that of `reference`): noise near
+/// standstill must not read as moving the other way. Reversing (`reference` < 0) keeps it <= 0.
+fn same_direction(value: f32, reference: f32) -> f32 {
+    if reference < 0.0 {
+        value.min(0.0)
+    } else {
+        value.max(0.0)
     }
 }
 

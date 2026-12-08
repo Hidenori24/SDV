@@ -7,7 +7,7 @@ use std::os::unix::net::UnixDatagram;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use sdv_core::model::VehicleState;
+use sdv_core::model::{Gear, VehicleState};
 use sdv_core::platform::PlatformInputs;
 use sdv_core::rte::DriverInput;
 use serde::Deserialize;
@@ -39,8 +39,15 @@ struct InputFrame {
     throttle: f32,
     brake: f32,
     steer: f32,
+    /// Requested gear (ADR-0007): "N", "D" or "R". D when left out, as before the gear existed.
+    #[serde(default = "drive_gear")]
+    gear: Gear,
     estop: bool,
     vehicle: StateFrame,
+}
+
+fn drive_gear() -> Gear {
+    Gear::D
 }
 
 #[derive(Clone, Copy, Deserialize)]
@@ -62,7 +69,7 @@ impl From<InputFrame> for PlatformInputs {
                 throttle: frame.throttle,
                 brake: frame.brake,
                 steer: frame.steer,
-                ..DriverInput::default()
+                gear: frame.gear,
             },
             vehicle: VehicleState {
                 t: frame.vehicle.t,
@@ -280,6 +287,22 @@ mod tests {
         drop(peer);
         let _ = std::fs::remove_file(input_path);
         let _ = std::fs::remove_file(peer_path);
+    }
+
+    #[test]
+    fn gear_is_d_when_left_out_and_read_when_given() {
+        let packet = frame(1, 0.4, 1);
+        let driver =
+            PlatformInputs::from(serde_json::from_str::<InputFrame>(&packet).unwrap()).driver;
+        assert_eq!(driver.gear, Gear::D);
+
+        let packet = packet.replace(r#""estop":false"#, r#""gear":"R","estop":false"#);
+        let driver =
+            PlatformInputs::from(serde_json::from_str::<InputFrame>(&packet).unwrap()).driver;
+        assert_eq!(driver.gear, Gear::R);
+
+        let packet = packet.replace(r#""gear":"R""#, r#""gear":"P""#);
+        assert!(serde_json::from_str::<InputFrame>(&packet).is_err());
     }
 
     #[test]

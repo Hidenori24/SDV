@@ -96,21 +96,23 @@ impl<T: RegisterTransport, G: MotorDirections> RobotHat for Actuators<T, G> {
             .map_err(Error::Pwm)
     }
 
-    fn set_forward_power(&mut self, power: f32) -> Result<(), Self::Error> {
-        if !power.is_finite() || !(0.0..=1.0).contains(&power) {
+    fn set_drive_power(&mut self, power: f32) -> Result<(), Self::Error> {
+        if !power.is_finite() || !(-1.0..=1.0).contains(&power) {
             return Err(Error::InvalidCommand);
         }
         if power == 0.0 {
             return self.stop_motors();
         }
+        // Backwards: both direction pins take the level opposite to forwards (ADR-0007).
+        let forward = power > 0.0;
         self.directions
-            .set_left(self.calibration.left_forward_high)
+            .set_left(self.calibration.left_forward_high == forward)
             .map_err(Error::Direction)?;
         self.directions
-            .set_right(self.calibration.right_forward_high)
+            .set_right(self.calibration.right_forward_high == forward)
             .map_err(Error::Direction)?;
         let duty = self.calibration.minimum_duty
-            + power * (self.calibration.maximum_duty - self.calibration.minimum_duty);
+            + power.abs() * (self.calibration.maximum_duty - self.calibration.minimum_duty);
         let pulse = (duty * f32::from(PWM_PERIOD)) as u16;
         self.pwm
             .set_pulse(LEFT_MOTOR_CHANNEL, pulse, PWM_PERIOD)
@@ -174,13 +176,25 @@ mod tests {
             Actuators::initialize(Bus(records.clone()), Pins::default(), config()).unwrap();
         assert_eq!(&records.borrow()[..2], &[[0x2d, 0, 0], [0x2c, 0, 0]]);
         hat.set_steering_degrees(0.0).unwrap();
-        hat.set_forward_power(1.0).unwrap();
+        hat.set_drive_power(1.0).unwrap();
         assert!(hat.directions.left);
         assert!(!hat.directions.right);
         assert_eq!(
             &records.borrow()[records.borrow().len() - 2..],
             &[[0x2d, 0x0f, 0xff], [0x2c, 0x0f, 0xff]]
         );
+        // Backwards: both direction pins flip, the duty stays the same.
+        hat.set_drive_power(-1.0).unwrap();
+        assert!(!hat.directions.left);
+        assert!(hat.directions.right);
+        assert_eq!(
+            &records.borrow()[records.borrow().len() - 2..],
+            &[[0x2d, 0x0f, 0xff], [0x2c, 0x0f, 0xff]]
+        );
+        assert!(matches!(
+            hat.set_drive_power(-1.5),
+            Err(Error::InvalidCommand)
+        ));
         hat.stop_motors().unwrap();
         assert_eq!(
             &records.borrow()[records.borrow().len() - 2..],

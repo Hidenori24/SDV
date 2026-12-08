@@ -54,6 +54,10 @@ with socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM) as peer:
     peer.sendto(json.dumps(frame).encode(), "/run/sdv-picarx/input.sock")
 ```
 
+The optional `"gear"` field is the requested gear, `"N"`, `"D"` or `"R"` (ADR-0007); it is `"D"`
+when left out. The VCU task engages it, and in R the drive power is negative: both direction pins
+take the level opposite to forwards, and `max_forward_power` limits reversing the same way.
+
 A real input peer must publish continuously, increment `sequence`, and timestamp each actual sensor
 sample. The receiver treats the timestamp as the age of the measurement, not the packet arrival.
 
