@@ -102,6 +102,9 @@ pub enum CarEvent {
         /// Fingerprints of the keys the car uses (#232). Absent from older cars.
         #[serde(default)]
         keys: Option<KeyFingerprints>,
+        /// What the car sees of its own services, refreshed every few seconds (#233).
+        #[serde(default)]
+        diagnostics: Option<Diagnostics>,
     },
     Progress {
         step: Step,
@@ -122,6 +125,26 @@ pub struct KeyFingerprints {
     /// signs packages with the same key as Config, so it reports that one here.
     #[serde(default)]
     pub fota_trusted: Vec<String>,
+}
+
+/// The car's view of the services under the agent (#233), so the screen shows why the car does not
+/// drive without anyone logging in to the Pi. `None` means the check itself could not run.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+pub struct Diagnostics {
+    /// `systemctl is-active` of the launcher: `active`, `activating`, `failed`, ...
+    pub launcher: Option<String>,
+    /// How often systemd has restarted the launcher since it was started.
+    pub launcher_restarts: Option<u32>,
+    /// The launcher's last log lines (systemd's routine lines left out), oldest first.
+    pub launcher_log: Vec<String>,
+    /// Whether the vehicle host answers READY on its health socket.
+    pub vehicle_ready: Option<bool>,
+    /// What is mounted on the FOTA data volume's directory; `None` when nothing is.
+    pub data_volume: Option<String>,
+    /// The owner of the vehicle host's socket directory (should be `sdv-app`).
+    pub socket_dir_owner: Option<String>,
+    /// The entries of that directory (`health.sock`, `input.sock`, ...).
+    pub socket_dir_entries: Vec<String>,
 }
 
 const FINGERPRINT_LABEL: &[u8] = b"sdv-demo/1 fingerprint";
