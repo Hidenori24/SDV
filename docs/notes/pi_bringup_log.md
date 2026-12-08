@@ -135,5 +135,5 @@ RESULT: OK
 - 超音波センサー: `sdv-picarx-ultrasonic --trigger 27 --echo 22` で、手を動かすと距離が追いかけた。Robot HAT の D2・D3 は、Pi 5 では 27・22 で合っていた
 - 再起動のあと、`fota_provision.sh` が「/var/lib/sdv-fota is not mounted」で止まった。ループデバイスが外れていたため。手で `losetup`・`udevadm settle`・mount ユニットの `start` をして進めた。起動のたびにつなぎ直す `sdv-fota-loop.service` を足した
 - `sdv-fota-launcher.service` の `ExecStartPre` の `chown` が `Operation not permitted` で失敗した。`CapabilityBoundingSet=CAP_SETUID CAP_SETGID` が `ExecStartPre` にもかかり、`CAP_CHOWN` が無いため。`ExecStartPre=+` にして通った
-- そのあと、launcher の本体が `status=1` で終わった（原因は調べ中）
+- そのあと、launcher の本体が `status=1` で終わった。中の車両アプリが `cannot bind vehicle health socket: Permission denied` で落ちていた。`RuntimeDirectory=` のフォルダは、systemd がコマンドを起動するたびに `User=`（root）の持ち物へ戻すので、`ExecStartPre` の `chown` が本体の起動時に消されていた。`/run/sdv-picarx` は `RuntimeDirectory=` をやめ、`ExecStartPre=+` で作って `ExecStopPost=+` で消す形にした
 - PC のサーバとつながったあと、画面に「指示を拒否しました（BadMac）」が並んだ。PC と Pi の MAC の鍵が違うときの表示
