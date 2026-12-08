@@ -12,6 +12,9 @@ set -euo pipefail
 umask 022
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 CALIB=${SDV_CALIB_CONFIG:-$HOME/picarx-calib.json}
+# Drive power cap while the car is driven from a screen (ADR-0006, decided 2026-12-08): 30 % of the
+# calibrated range, tyres off the ground only. Raise it only on purpose: SDV_MAX_FORWARD_POWER=0.5 ...
+MAX_FORWARD_POWER=${SDV_MAX_FORWARD_POWER:-0.3}
 IMAGES=${SDV_DEMO_IMAGES:-$HOME/sdv-demo-images}
 SERVER="" PUBLIC_KEY="" MAC_KEY=""
 while [ $# -gt 0 ]; do
@@ -47,13 +50,22 @@ sudo install -m 0755 "$ROOT/rust/sdv-demo/target/release/sdv-car-agent" /usr/bin
 echo "== 2. the vehicle host's configuration (calibration from $CALIB)"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-python3 - "$ROOT/rust/sdv-picarx/config/pi5.fota.disabled.example.json" "$CALIB" "$TMP/vehicle.json" <<'PY'
+python3 - "$ROOT/rust/sdv-picarx/config/pi5.fota.disabled.example.json" "$CALIB" "$TMP/vehicle.json" "$MAX_FORWARD_POWER" <<'PY'
 import json, sys
 base = json.load(open(sys.argv[1]))
 calib = json.load(open(sys.argv[2]))
+cap = float(sys.argv[4])
 base["gpio_chip"] = "/dev/gpiochip0"            # the RP1 on the Pi 5 (checked with sdv-picarx-discover)
 base["motor"] = calib["motor"]
-base["vehicle"] = calib["vehicle"]
+base["vehicle"] = dict(calib["vehicle"])
+power = float(base["vehicle"].get("max_forward_power", 0.0))
+if power > cap:
+    # The calibration may still hold max_forward_power 1.0 from measuring the duty directly.
+    print(f"  max_forward_power {power} in the calibration is above the cap {cap}: using {cap}"
+          " (ADR-0006; SDV_MAX_FORWARD_POWER to change the cap)")
+    base["vehicle"]["max_forward_power"] = cap
+else:
+    print(f"  max_forward_power {power} (cap {cap})")
 base["core_config"] = "/etc/sdv-picarx/core.json"
 json.dump(base, open(sys.argv[3], "w"), indent=2)
 PY
