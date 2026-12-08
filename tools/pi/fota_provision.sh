@@ -2,8 +2,11 @@
 # On the Pi: set up the real FOTA (stage 1, issue #206) and the live-demo car agent.
 #
 #   tools/pi/fota_provision.sh --server <PC address> --public-key <hex> --mac-key <hex>
+#   tools/pi/fota_provision.sh --server <PC address> --dummy-keys   # bench only
 #
 # --public-key and --mac-key are printed by tools/demo/server_setup.sh / sdv-demo-server on the PC.
+# --dummy-keys takes both from deploy/demo/dummy-keys.json, which is public (anyone can sign updates and
+# drive the car): only with server_setup.sh --dummy-keys on the PC, and the tyres off the ground.
 # Needs, before it starts: the FOTA data volume mounted at /var/lib/sdv-fota (pi_bringup.md, stage 1),
 # the calibration in ~/picarx-calib.json (tools/pi/calib), and tools/pi/build_demo_images.sh run once.
 # Stop tools/pi/calib/host.sh first: the vehicle host started here needs the same GPIO lines.
@@ -22,21 +25,29 @@ MAX_FORWARD_POWER_CEILING=${SDV_MAX_FORWARD_POWER_CEILING:-0.6}
 # Empty: no sensor, the speed is predicted from the commands only.
 ULTRASONIC=${SDV_ULTRASONIC:-}
 IMAGES=${SDV_DEMO_IMAGES:-$HOME/sdv-demo-images}
-SERVER="" PUBLIC_KEY="" MAC_KEY=""
+SERVER="" PUBLIC_KEY="" MAC_KEY="" DUMMY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --server) SERVER=$2; shift 2 ;;
     --public-key) PUBLIC_KEY=$2; shift 2 ;;
     --mac-key) MAC_KEY=$2; shift 2 ;;
-    -h|--help) sed -n '2,12p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --dummy-keys) DUMMY=1; shift ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 fail() { echo "fota_provision: $*" >&2; exit 1; }
+if [ "$DUMMY" = 1 ]; then
+  [ -z "$PUBLIC_KEY$MAC_KEY" ] || fail "--dummy-keys and --public-key/--mac-key do not go together"
+  dummy() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$ROOT/deploy/demo/dummy-keys.json" "$1"; }
+  PUBLIC_KEY=$(dummy public_key_hex)
+  MAC_KEY=$(dummy mac_key_hex)
+  echo "注意: ダミーの鍵（deploy/demo/dummy-keys.json、だれでも使える）を入れます。タイヤを浮かせた台の上だけで使ってください" >&2
+fi
 python3 -c "import sys; c, g = float(sys.argv[1]), float(sys.argv[2]); sys.exit(0 if 0 < c <= g <= 1 else 1)" \
   "$MAX_FORWARD_POWER" "$MAX_FORWARD_POWER_CEILING" \
   || fail "need 0 < SDV_MAX_FORWARD_POWER ($MAX_FORWARD_POWER) <= SDV_MAX_FORWARD_POWER_CEILING ($MAX_FORWARD_POWER_CEILING) <= 1"
-[ -n "$SERVER" ] && [ -n "$PUBLIC_KEY" ] && [ -n "$MAC_KEY" ] || fail "--server, --public-key and --mac-key are required (see --help)"
+[ -n "$SERVER" ] && [ -n "$PUBLIC_KEY" ] && [ -n "$MAC_KEY" ] || fail "--server and either --public-key/--mac-key or --dummy-keys are required (see --help)"
 [[ "$PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]] || fail "--public-key must be 64 hex digits"
 [[ "$MAC_KEY" =~ ^[0-9a-fA-F]{32,}$ ]] || fail "--mac-key must be at least 32 hex digits"
 [ -z "$ULTRASONIC" ] || [[ "$ULTRASONIC" =~ ^[0-9]+:[0-9]+$ ]] || fail "SDV_ULTRASONIC must be <trigger>:<echo>, e.g. 27:22"
@@ -137,10 +148,16 @@ PY
 sudo install -o root -g root -m 0600 "$TMP/agent.json" /etc/sdv-demo/agent.json
 
 echo "== 6. systemd"
+# /run/sdv-picarx (the app's sockets) is made at boot by tmpfiles, owned by sdv-app.
+sudo install -m 0644 "$ROOT/deploy/tmpfiles/sdv-picarx.conf" /etc/tmpfiles.d/sdv-picarx.conf
+sudo systemd-tmpfiles --create /etc/tmpfiles.d/sdv-picarx.conf
 sudo install -m 0644 "$ROOT/deploy/systemd/var-lib-sdv\\x2dfota.mount" /etc/systemd/system/
+sudo install -m 0644 "$ROOT/deploy/systemd/sdv-fota-loop.service" /etc/systemd/system/
 sudo install -m 0644 "$ROOT/deploy/systemd/sdv-fota-launcher.service" /etc/systemd/system/
 sudo install -m 0644 "$ROOT/deploy/systemd/sdv-car-agent.service" /etc/systemd/system/
 sudo systemctl daemon-reload
+# Re-attaches /srv/sdv-fota.img after a reboot (file-backed setup); skipped when there is no such file.
+sudo systemctl enable sdv-fota-loop.service
 sudo systemctl enable --now sdv-fota-launcher.service
 sudo systemctl enable --now sdv-car-agent.service
 sudo systemctl restart sdv-fota-launcher.service sdv-car-agent.service

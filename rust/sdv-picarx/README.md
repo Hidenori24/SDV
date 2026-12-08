@@ -403,7 +403,7 @@ standing still. `None` means nothing is known.
 `linux_ultrasonic::LinuxUltrasonic` drives an HC-SR04-style sensor on two GPIO lines (trigger output,
 echo input). The echo width is timed by the kernel's edge-event timestamps, so the reading does not
 depend on this process's scheduling. On SunFounder's Robot HAT the sensor is on **D2 (trigger) and D3
-(echo)**; their offsets on the Pi 5 header chip are to be checked on the car:
+(echo)**, which are lines 27 and 22 of the Pi 5 header chip (checked on the car, 2026-12-08):
 
 ```sh
 sdv-picarx-ultrasonic --trigger 27 --echo 22            # 10 readings/s; move a hand in front of it

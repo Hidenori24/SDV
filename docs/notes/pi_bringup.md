@@ -139,12 +139,15 @@ sudo udevadm settle                                     # ラベルの名前が�
 ls -l /dev/disk/by-label/SDV_FOTA                       # ../../loop0 のように、ループデバイスを指していること
 sudo install -d -o root -g root -m 0755 /var/lib/sdv-fota
 sudo install -m 0644 'deploy/systemd/var-lib-sdv\x2dfota.mount' /etc/systemd/system/
+sudo install -m 0644 deploy/systemd/sdv-fota-loop.service /etc/systemd/system/   # 再起動のあとにつなぎ直す
 sudo systemctl daemon-reload
+sudo systemctl enable sdv-fota-loop.service
 sudo systemctl enable --now 'var-lib-sdv\x2dfota.mount'
 findmnt --mountpoint /var/lib/sdv-fota                  # SOURCE が /dev/loop0 なら完了
 ```
 
-- `losetup` のつなぎは、**再起動すると外れます**。そのときは mount ユニットが失敗して、FOTA の道具とサービスは止まったままになります（空のフォルダに黙って書かないための作り）。再起動のあとは `sudo losetup -f /srv/sdv-fota.img` と `sudo systemctl start 'var-lib-sdv\x2dfota.mount'` をやり直します
+- `losetup` のつなぎは、**再起動すると外れます**。`sdv-fota-loop.service` が起動のたびにつなぎ直します（`/srv/sdv-fota.img` が無ければ何もしません。`tools/pi/fota_provision.sh` も入れます）。このユニットが無いと mount ユニットが失敗して、FOTA の道具とサービスは止まったままになります（空のフォルダに黙って書かないための作り）。手で直すときは `sudo losetup -f /srv/sdv-fota.img`、`sudo udevadm settle`、`sudo systemctl start 'var-lib-sdv\x2dfota.mount'` です
+- 2026-12-08 の実機では、再起動のあとに `fota_provision.sh` が「/var/lib/sdv-fota is not mounted」で止まりました。上のユニットはそのために入れています
 - 2026-12-01 の実機では、`losetup` の直後の `ls` は `No such file or directory` でした（ラベルの名前ができる前に見たため）。それでも mount ユニットは少し待ってからマウントでき、`findmnt` は `/dev/loop1` を示しました。`udevadm settle` はそのために入れています
 - 本番の形（USB メモリや SD のパーティション）に移るときは、ファイルの中身を移すのではなく、[fota-pi5-operations.md](../design/fota-pi5-operations.md) の手順で最初から作り直します
 - この先の「最初のイメージを入れる」（`sdv-fota init` と systemd のサービス）は、fota-pi5-operations.md の「Provision the first image」以降です

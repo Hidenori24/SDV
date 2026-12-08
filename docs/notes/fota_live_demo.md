@@ -38,6 +38,13 @@ tools/demo/server_setup.sh --address <PC の IP アドレス>     # Mac なら: 
 - `sdv-fota-sign`（署名）と `sdv-demo-server` をビルドし、鍵（`demo-keys/`。git には入らない）を作ります
 - 最後に、Pi で打つコマンド（公開鍵と MAC の鍵の入ったもの）が表示されます。控えておきます
 - 署名の seed（`demo-keys/seed.hex`）は PC から出しません。Pi へ渡すのは、公開鍵と MAC の鍵だけです
+- `--address` は、**Pi から見たこの PC の IP** です（`hostname -I`）。`localhost` にすると、車がパッケージを取れません（`curl failed: exit status: 7`）
+
+**鍵を写したくないとき（台の上だけ）**: PC で `--dummy-keys` を付けると、リポジトリに載っている固定の鍵（`deploy/demo/dummy-keys.json`）を使います。Pi でも `tools/pi/fota_provision.sh --server <PC の IP> --dummy-keys` とすれば、鍵を写す手間も、写し間違い（BadMac や「署名が合いません」）もなくなります。**この鍵はだれでも読めるので、だれでも更新を署名でき、車を動かせます。** タイヤを浮かせた台の上だけで使います。サーバは、ダミーの鍵で動いている間、起動のたびに注意を表示します。前に作った鍵は `demo-keys/*.before-dummy` に残ります。
+
+```sh
+tools/demo/server_setup.sh --address <PC の IP アドレス> --dummy-keys
+```
 
 ### 2. Pi
 
@@ -53,7 +60,7 @@ PC で、Pi のイメージを取ってきます:
 scp '<ユーザー>@sdv-pi.local:sdv-demo-images/sdv-picarx-*' demo-images/
 ```
 
-**前の超音波センサーで速度を測る（任意。#161）**: 先に配線を確かめます。Robot HAT の D2（トリガ）・D3（エコー）は、Pi 5 では 27・22 の見込みです（未確認）。手をセンサーの前で動かして、距離が追いかければ合っています:
+**前の超音波センサーで速度を測る（任意。#161）**: 先に配線を確かめます。Robot HAT の D2（トリガ）・D3（エコー）は、Pi 5 では 27・22 です（2026-12-08 に実機で確認）。手をセンサーの前で動かして、距離が追いかければ合っています:
 
 ```sh
 rust/sdv-picarx/target/release/sdv-picarx-ultrasonic --trigger 27 --echo 22 --count 30
@@ -118,7 +125,12 @@ tools/demo/local_check.sh
 | 「車: 未接続」 | Pi で `journalctl -u sdv-car-agent -f`。`/etc/sdv-demo/agent.json` の `server_ws` が PC のアドレスか。Mac のファイアウォール（Ubuntu で ufw を有効にしているなら `sudo ufw allow 8080,8090/tcp`）で受信を許可したか。**PC と Pi のソフトの版がそろっているか**（車は接続ごとに鍵を作るので、片方だけ古いと、つながっても「車: 未接続」のままになる。両方で `git pull` してビルドし直す） |
 | ボタンを押すと「署名できません」 | PC の `demo-images/` に `sdv-picarx-1.0` などがあるか |
 | 更新が「拒否」: 署名が合わない | Pi の公開鍵と PC の鍵が違う。`server_setup.sh` を打ち直したなら、`fota_provision.sh` も打ち直す |
-| 「指示を拒否しました（BadMac）」 | Pi の `/etc/sdv-demo/mac.key` と PC の `demo-keys/mac.key` が違う |
+| 「出力の上限の署名が合いません」 | 同じく、Pi の `agent.json` の `config_public_key_hex` と PC の鍵が違う。台の上なら、両方で `--dummy-keys` にするのが早い |
+| 「署名できません: … がありません」 | PC の `demo-images/` にイメージが無い。Pi の `~/sdv-demo-images/sdv-picarx-*` を `scp` で持ってくる |
+| 「パッケージを取れません: curl failed: exit status: 7」 | `demo-server.json` の `public_base_url` が `localhost` など。Pi から見た PC の IP にして、サーバを起動し直す（起動時にも注意が出る） |
+| 「指示を拒否しました（BadMac）」 | Pi の `/etc/sdv-demo/mac.key` と PC の `demo-keys/mac.key` が違う（`sdv-demo-server` を動かしたフォルダの `demo-keys/` が使われる）。両方で `sha256sum` を比べ、違えば PC の値を Pi に書いて `sudo systemctl restart sdv-car-agent` |
+| `sdv-fota-launcher` が `chown ... Operation not permitted` で起動しない、または `cannot bind vehicle health socket: Permission denied` をくり返す | 古い `sdv-fota-launcher.service`。`git pull` して `fota_provision.sh` を打ち直す（`/run/sdv-picarx` を tmpfiles で作る版） |
+| 再起動のあと「/var/lib/sdv-fota is not mounted」 | ファイルをループデバイスにする形で、つなぎ直しのユニットが無い。`git pull` して `fota_provision.sh` を打ち直す（`sdv-fota-loop.service` が入る） |
 | 試験起動がいつも元に戻る | `journalctl -u sdv-fota-launcher -f`。車両アプリが起動できているか（GPIO が使用中、I2C、設定） |
 | 更新が「止まってから」と拒否される | 運転を止めて 2 秒待つ（推定速度が 0 になるまで） |
 

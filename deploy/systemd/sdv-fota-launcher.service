@@ -11,15 +11,26 @@ User=root
 Group=root
 SupplementaryGroups=
 EnvironmentFile=/etc/default/sdv-fota-launcher
-RuntimeDirectory=sdv-picarx sdv-fota
+# /run/sdv-picarx is not a RuntimeDirectory=: systemd chowns those (recursively) to User=,
+# root here, before every command it starts, so the app (sdv-app) could not bind its
+# sockets ("cannot bind vehicle health socket: Permission denied", Pi 5, 2026-12-08).
+# deploy/tmpfiles/sdv-picarx.conf makes it at boot, owned by sdv-app. The directory itself
+# is not removed: ReadWritePaths= makes it a mount point in this service's namespace, and
+# removing it fails with "Device or resource busy". Only its contents are cleared, at every
+# start (no stale sockets) and after the launcher stops.
+RuntimeDirectory=sdv-fota
 RuntimeDirectoryMode=0750
 Environment=SDV_FOTA_HOLD_SOCKET=/run/sdv-fota/control.sock
-ExecStartPre=/usr/bin/chown sdv-app:sdv-app /run/sdv-picarx
-ExecStartPre=/usr/bin/install -d -o sdv-app -g sdv-app -m 0700 /run/sdv-picarx/workers
-ExecStartPre=/usr/bin/install -d -o sdv-app -g sdv-app -m 0700 /run/sdv-picarx/candidates
+# "+": full privileges. CapabilityBoundingSet below also applies to ExecStartPre, and
+# without CAP_CHOWN these fail with "Operation not permitted". The launcher keeps the narrow set.
+ExecStartPre=+/usr/bin/install -d -o sdv-app -g sdv-app -m 0750 /run/sdv-picarx
+ExecStartPre=+/usr/bin/find /run/sdv-picarx -mindepth 1 -delete
+ExecStartPre=+/usr/bin/install -d -o sdv-app -g sdv-app -m 0700 /run/sdv-picarx/workers
+ExecStartPre=+/usr/bin/install -d -o sdv-app -g sdv-app -m 0700 /run/sdv-picarx/candidates
 ExecStart=/usr/bin/sdv-fota-launcher /var/lib/sdv-fota /usr/bin/sdv-picarx-health --socket /run/sdv-picarx/health.sock
 Restart=always
 RestartSec=2
+ExecStopPost=-+/usr/bin/find /run/sdv-picarx -mindepth 1 -delete
 NoNewPrivileges=true
 CapabilityBoundingSet=CAP_SETUID CAP_SETGID
 ProtectSystem=strict
