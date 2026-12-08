@@ -20,7 +20,8 @@ use std::time::{Duration, Instant};
 
 use sdv_demo::agent::{self, InputSender, System, UpdateSettings};
 use sdv_demo::protocol::{self, CarCommand, CarEvent, Envelope};
-use sdv_demo::relay::{input_packet, DriveRelay};
+use sdv_demo::relay::{input_packet, monotonic_ns, DriveRelay};
+use sdv_picarx::linux_ultrasonic::LinuxUltrasonic;
 use serde::Deserialize;
 use tungstenite::{Message, WebSocket};
 
@@ -52,7 +53,25 @@ struct AgentConfig {
     /// raise the limit above 0.3.
     #[serde(default = "default_power_ceiling")]
     max_forward_power_ceiling: f32,
+    /// The front ultrasonic sensor (#161). Without it, the speed is predicted from the commands only.
+    #[serde(default)]
+    ultrasonic: Option<UltrasonicConfig>,
 }
+
+#[derive(Deserialize)]
+struct UltrasonicConfig {
+    #[serde(default = "default_gpio_chip")]
+    gpio_chip: PathBuf,
+    trigger_line: u32,
+    echo_line: u32,
+}
+
+fn default_gpio_chip() -> PathBuf {
+    PathBuf::from("/dev/gpiochip0")
+}
+
+/// Readings per second from the ultrasonic sensor.
+const ULTRASONIC_PERIOD: Duration = Duration::from_millis(66);
 
 fn default_vehicle_config() -> PathBuf {
     PathBuf::from("/etc/sdv-picarx/vehicle.json")
@@ -135,7 +154,7 @@ fn run() -> Result<(), String> {
     let path = config_path()?;
     let text = std::fs::read_to_string(&path)
         .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
-    let config: AgentConfig =
+    let mut config: AgentConfig =
         serde_json::from_str(&text).map_err(|e| format!("invalid config: {e}"))?;
     let key = read_key(&config.mac_key_file)?;
     let public_key: [u8; 32] = protocol::from_hex(&config.config_public_key_hex)
@@ -168,6 +187,10 @@ fn run() -> Result<(), String> {
         max_forward_power_ceiling: settings.max_forward_power_ceiling,
     }));
     spawn_input_loop(Arc::clone(&shared), &config.input_socket)?;
+    match config.ultrasonic.take() {
+        Some(ultrasonic) => spawn_ultrasonic_loop(Arc::clone(&shared), ultrasonic),
+        None => eprintln!("sdv-car-agent: no ultrasonic sensor configured; the speed is predicted from the commands only"),
+    }
     let (events_tx, events_rx) = mpsc::channel::<CarEvent>();
     loop {
         match connect(&config.server_ws) {
@@ -224,17 +247,6 @@ fn spawn_input_loop(shared: Arc<Mutex<Shared>>, input_socket: &Path) -> Result<(
     Ok(())
 }
 
-/// CLOCK_MONOTONIC in nanoseconds: the vehicle host compares input timestamps with this clock.
-fn monotonic_ns() -> u64 {
-    let mut ts = libc::timespec {
-        tv_sec: 0,
-        tv_nsec: 0,
-    };
-    // SAFETY: clock_gettime writes into the provided, valid timespec.
-    unsafe { libc::clock_gettime(libc::CLOCK_MONOTONIC, &mut ts) };
-    (ts.tv_sec as u64) * 1_000_000_000 + ts.tv_nsec as u64
-}
-
 fn connect(url: &str) -> Result<WebSocket<TcpStream>, String> {
     let address = url
         .strip_prefix("ws://")
@@ -267,7 +279,52 @@ fn status_event(state: &Shared) -> CarEvent {
         updating: state.updating,
         max_forward_power: state.max_forward_power,
         max_forward_power_ceiling: Some(state.max_forward_power_ceiling),
+        speed_source: Some(state.relay.speed_estimate().source.name().into()),
+        range_m: state.relay.speed_estimate().range_m,
     }
+}
+
+/// Read the front ultrasonic sensor and hand every reading to the relay. A sensor that cannot be
+/// opened or does not answer only leaves the speed predicted; it never stops the agent.
+fn spawn_ultrasonic_loop(shared: Arc<Mutex<Shared>>, config: UltrasonicConfig) {
+    thread::spawn(move || {
+        let mut sensor = match LinuxUltrasonic::open(
+            &config.gpio_chip,
+            config.trigger_line,
+            config.echo_line,
+        ) {
+            Ok(sensor) => sensor,
+            Err(error) => {
+                eprintln!(
+                    "sdv-car-agent: cannot open the ultrasonic sensor on {} lines {}/{}: {error:?}; the speed stays predicted",
+                    config.gpio_chip.display(),
+                    config.trigger_line,
+                    config.echo_line
+                );
+                return;
+            }
+        };
+        let mut failing = false;
+        loop {
+            let started = Instant::now();
+            match sensor.measure() {
+                Ok(Some(sample)) => {
+                    failing = false;
+                    if let Ok(mut state) = shared.lock() {
+                        state.relay.add_range(sample);
+                    }
+                }
+                Ok(None) => failing = false, // nothing in range ahead
+                Err(error) => {
+                    if !failing {
+                        eprintln!("sdv-car-agent: ultrasonic: {error:?} (the speed is predicted while this lasts)");
+                        failing = true;
+                    }
+                }
+            }
+            thread::sleep(ULTRASONIC_PERIOD.saturating_sub(started.elapsed()));
+        }
+    });
 }
 
 fn random_nonce() -> io::Result<[u8; protocol::NONCE_LEN]> {

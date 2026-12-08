@@ -16,7 +16,7 @@ for variant in 1.0 1.1 broken; do
   install -m 0755 "$ROOT/rust/sdv-picarx/target/release/sdv-picarx" "$OUT/sdv-picarx-$variant"
 done
 echo "== the other Pi binaries"
-cargo build --release --manifest-path "$ROOT/rust/sdv-picarx/Cargo.toml" --bin sdv-picarx-health
+cargo build --release --manifest-path "$ROOT/rust/sdv-picarx/Cargo.toml" --bin sdv-picarx-health --bin sdv-picarx-ultrasonic
 cargo build --release --manifest-path "$ROOT/rust/sdv-fota/Cargo.toml" --bin sdv-fota --bin sdv-fota-launcher
 cargo build --release --manifest-path "$ROOT/rust/sdv-demo/Cargo.toml" --bin sdv-car-agent
 ls -l "$OUT"

@@ -39,6 +39,9 @@ function onMessage(m) {
       $("trialVersion").textContent = m.trial_version ?? "なし";
       $("configGen").textContent = String(m.config_generation ?? "—");
       $("speed").textContent = `${(m.speed_estimate ?? 0).toFixed(2)} m/s`;
+      // #161: measured by the front ultrasonic sensor, or only predicted from the commands
+      $("speedLabel").textContent = m.speed_source === "measured" ? "速度（超音波で測定）" : "速度（予測。測っていない）";
+      $("range").textContent = typeof m.range_m === "number" ? `${(m.range_m * 100).toFixed(0)} cm` : "—";
       $("estopState").textContent = m.estop ? "ON" : "OFF";
       powerCeiling = typeof m.max_forward_power_ceiling === "number" ? m.max_forward_power_ceiling : null;
       $("powerNow").textContent = typeof m.max_forward_power === "number" ? m.max_forward_power.toFixed(2) : "—";
