@@ -1,0 +1,6 @@
+{
+  "_warning": "DUMMY KEYS, PUBLISHED IN THIS REPOSITORY. Anyone can sign updates and drive the car with them. Bench use only (tyres off the ground), never on a car others can reach. tools/demo/server_setup.sh --dummy-keys / tools/pi/fota_provision.sh --dummy-keys",
+  "seed_hex": "d3b8800b6fe54df847a71dbe71e474a2b2ac4cb00514b20692a545867ec32983",
+  "public_key_hex": "0163fa7a2e559a28229e8b43e6b1d933c0858707ed1bc6174b77cac6642007a5",
+  "mac_key_hex": "d2a58ea29055855fc5bc6f5f0d8ddc73bb7bfb4a5687e027ffc7dafa96d04f43"
+}

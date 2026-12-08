@@ -65,6 +65,39 @@ fn read_hex_file(path: &Path) -> Result<Vec<u8>, String> {
     protocol::from_hex(text.trim()).ok_or_else(|| format!("{} must hold hex", path.display()))
 }
 
+/// The bench seed in deploy/demo/dummy-keys.json (`server_setup.sh --dummy-keys`).
+fn uses_dummy_seed(seed: &[u8; 32]) -> bool {
+    let keys: Value = serde_json::from_str(include_str!("../../../../deploy/demo/dummy-keys.json"))
+        .expect("dummy-keys.json is valid JSON");
+    keys["seed_hex"]
+        .as_str()
+        .and_then(protocol::from_hex)
+        .as_deref()
+        == Some(seed.as_slice())
+}
+
+/// The car downloads packages from `public_base_url`; a loopback address there points at the car itself.
+fn unreachable_base_url(url: &str) -> Option<String> {
+    let authority = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = authority.split('/').next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority
+            .split(']')
+            .next()
+            .unwrap_or("")
+            .trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    let loopback =
+        host.eq_ignore_ascii_case("localhost") || host.starts_with("127.") || host == "::1";
+    loopback.then(|| {
+        format!(
+            "が {url} です。車からは自分自身を指すので、パッケージを取れません（curl exit 7）。この PC の IP にしてください（server_setup.sh --address <IP>）"
+        )
+    })
+}
+
 fn run() -> Result<(), String> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let (path, print_keys) = match args.as_slice() {
@@ -92,6 +125,14 @@ fn run() -> Result<(), String> {
         return Ok(());
     }
     std::fs::create_dir_all(&config.packages_dir).map_err(|e| e.to_string())?;
+    if uses_dummy_seed(&seed) {
+        eprintln!(
+            "sdv-demo-server: 注意: リポジトリに載っているダミーの鍵で動いています（だれでも署名・運転できます）。タイヤを浮かせた台の上だけで使ってください"
+        );
+    }
+    if let Some(problem) = unreachable_base_url(&config.public_base_url) {
+        eprintln!("sdv-demo-server: 注意: public_base_url {problem}");
+    }
     println!(
         "Config の公開鍵（車の agent.json の config_public_key_hex に書く）: {}",
         protocol::to_hex(&sdv_sec::ed25519_public_key(&seed))
@@ -515,6 +556,12 @@ impl SignJob {
     }
 
     fn run(self) -> Result<CarCommand, String> {
+        if !self.image.exists() {
+            return Err(format!(
+                "{} がありません。Pi で tools/pi/build_demo_images.sh のあと、scp で持ってきてください",
+                self.image.display()
+            ));
+        }
         let output = Command::new(&self.sign_program)
             .arg("--seed")
             .arg(&self.seed_file)
@@ -549,5 +596,41 @@ impl SignJob {
             label: self.variant.label().to_owned(),
             version: self.version,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_loopback_base_url_is_reported_and_a_lan_address_is_not() {
+        for url in [
+            "http://localhost:8080",
+            "http://127.0.0.1:8080/",
+            "http://[::1]:8080",
+            "http://LOCALHOST",
+        ] {
+            assert!(unreachable_base_url(url).is_some(), "{url}");
+        }
+        for url in [
+            "http://192.168.0.10:8080",
+            "http://aorus.local:8080",
+            "http://10.143.81.20",
+        ] {
+            assert!(unreachable_base_url(url).is_none(), "{url}");
+        }
+    }
+
+    #[test]
+    fn the_dummy_seed_is_recognised() {
+        let keys: Value =
+            serde_json::from_str(include_str!("../../../../deploy/demo/dummy-keys.json")).unwrap();
+        let seed: [u8; 32] = protocol::from_hex(keys["seed_hex"].as_str().unwrap())
+            .unwrap()
+            .try_into()
+            .unwrap();
+        assert!(uses_dummy_seed(&seed));
+        assert!(!uses_dummy_seed(&[7; 32]));
     }
 }

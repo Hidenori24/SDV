@@ -2,6 +2,12 @@
 # On the PC (macOS or Linux): build the update server and the signer, and make the demo keys.
 #
 #   tools/demo/server_setup.sh --address <this PC's address seen from the Pi, e.g. 192.168.0.10>
+#   tools/demo/server_setup.sh --address <...> --dummy-keys   # bench only: the keys in the repository
+#
+# --dummy-keys uses deploy/demo/dummy-keys.json, which is public: anyone can sign updates and drive
+# the car with it. Only for a car on the bench with its tyres off the ground. Pair it with
+# tools/pi/fota_provision.sh --dummy-keys on the Pi (then no key needs copying). Keys made earlier
+# are kept as demo-keys/*.before-dummy.
 #
 # Creates, in the repository root (all git-ignored):
 #   demo-keys/seed.hex   Ed25519 signing seed (0600). Stays on this PC.
@@ -12,15 +18,20 @@
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
-ADDRESS=""
+ADDRESS="" DUMMY=0
 while [ $# -gt 0 ]; do
   case "$1" in
     --address) ADDRESS=$2; shift 2 ;;
-    -h|--help) sed -n '2,13p' "$0" | sed 's/^# \{0,1\}//'; exit 0 ;;
+    --dummy-keys) DUMMY=1; shift ;;
+    -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
 done
 [ -n "$ADDRESS" ] || { echo "server_setup: --address is required (see --help)" >&2; exit 2; }
+case "$ADDRESS" in
+  # Fine for tools/demo/local_check.sh (everything on this PC), not for a real Pi.
+  localhost|127.*|::1) echo "注意: --address $ADDRESS は、この PC 自身です。Pi からはつながりません（Pi で使うなら hostname -I の IP）" >&2 ;;
+esac
 
 cargo build --release --manifest-path rust/sdv-fota/Cargo.toml --features host-signing --bin sdv-fota-sign
 cargo build --release --manifest-path rust/sdv-demo/Cargo.toml --features server --bin sdv-demo-server
@@ -37,6 +48,17 @@ fi
 mkdir -p demo-keys demo-images demo-packages
 chmod 700 demo-keys
 new_key() { (umask 077; head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n' > "$1"); }
+if [ "$DUMMY" = 1 ]; then
+  for pair in seed.hex:seed_hex mac.key:mac_key_hex; do
+    file=demo-keys/${pair%%:*}
+    value=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' deploy/demo/dummy-keys.json "${pair#*:}")
+    if [ -f "$file" ] && [ "$(tr -d ' \n' < "$file")" != "$value" ]; then
+      mv "$file" "$file.before-dummy"
+    fi
+    (umask 077; printf '%s\n' "$value" > "$file")
+  done
+  echo "注意: ダミーの鍵（deploy/demo/dummy-keys.json、だれでも使える）にしました。タイヤを浮かせた台の上だけで使ってください" >&2
+fi
 [ -f demo-keys/seed.hex ] || new_key demo-keys/seed.hex
 [ -f demo-keys/mac.key ] || new_key demo-keys/mac.key
 chmod 600 demo-keys/seed.hex demo-keys/mac.key
@@ -56,7 +78,11 @@ echo "準備ができました。"
 echo "1. Pi のイメージを demo-images/ にコピーする（Pi で tools/pi/build_demo_images.sh のあと）"
 echo "     scp '<ユーザー>@sdv-pi.local:sdv-demo-images/sdv-picarx-*' demo-images/"
 echo "2. Pi で次を実行する"
-echo "     tools/pi/fota_provision.sh --server $ADDRESS --public-key $PUBLIC_KEY --mac-key $MAC_KEY"
+if [ "$DUMMY" = 1 ]; then
+  echo "     tools/pi/fota_provision.sh --server $ADDRESS --dummy-keys"
+else
+  echo "     tools/pi/fota_provision.sh --server $ADDRESS --public-key $PUBLIC_KEY --mac-key $MAC_KEY"
+fi
 echo "3. この PC でサーバを動かす"
 echo "     rust/sdv-demo/target/release/sdv-demo-server --config demo-server.json"
 echo "4. 同じネットワークの端末のブラウザで http://$ADDRESS:8080/ を開く"
