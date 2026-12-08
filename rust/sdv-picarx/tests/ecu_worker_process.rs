@@ -205,8 +205,15 @@ fn process_reclaims_its_own_stale_socket_after_sigkill_and_restarts() {
         if let Some(status) = restarted.try_wait().unwrap() {
             panic!("restarted worker exited during stale cleanup: {status}");
         }
-        let metadata = fs::symlink_metadata(&worker_path).unwrap();
-        if (metadata.dev(), metadata.ino()) != (stale_path.dev(), stale_path.ino()) {
+        // The new socket may reuse the stale one's inode number (#231), so a changed inode alone
+        // is not required: the restarted worker also narrows its socket to 0o600, which the stale
+        // one (0o755 above) never had.
+        // The path is briefly missing between removing the stale socket and binding the new one.
+        let replaced = fs::symlink_metadata(&worker_path).is_ok_and(|metadata| {
+            (metadata.dev(), metadata.ino()) != (stale_path.dev(), stale_path.ino())
+                || metadata.permissions().mode() & 0o777 == 0o600
+        });
+        if replaced {
             break;
         }
         assert!(
