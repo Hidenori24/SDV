@@ -40,6 +40,10 @@ function onMessage(m) {
       $("configGen").textContent = String(m.config_generation ?? "—");
       $("speed").textContent = `${(m.speed_estimate ?? 0).toFixed(2)} m/s`;
       $("estopState").textContent = m.estop ? "ON" : "OFF";
+      powerCeiling = typeof m.max_forward_power_ceiling === "number" ? m.max_forward_power_ceiling : null;
+      $("powerNow").textContent = typeof m.max_forward_power === "number" ? m.max_forward_power.toFixed(2) : "—";
+      $("powerCeiling").textContent = powerCeiling === null ? "—" : powerCeiling.toFixed(2);
+      checkPower();
       updating = !!m.updating;
       $("updating").textContent = updating ? "はい" : "いいえ";
       break;
@@ -65,6 +69,7 @@ function render() {
   const canUpdate = connected && carConnected && !busy;
   for (const id of ["fw10", "fw11", "fwBroken", "fwTampered"]) $(id).disabled = !canUpdate;
   $("sendConfig").disabled = !canUpdate || !configOk;
+  $("sendPower").disabled = !canUpdate || !powerOk;
   $("driveState").textContent = estopLatched ? "E-Stop 中" : pressed ? `走行中 ${drive.throttle.toFixed(2)}` : updating ? "更新中（走れません）" : "停止中";
 }
 
@@ -178,6 +183,30 @@ $("sendConfig").addEventListener("click", () => {
   $("timeline").textContent = "";
   $("notice").textContent = "";
   send({ op: "config", max_steer_angle_rad: rad });
+});
+
+// ---------------------------------------------------------------- drive power limit (ADR-0006)
+let powerCeiling = null, powerOk = false;
+
+/** 0 < value <= the car's ceiling (the car checks again; this only avoids sending a refused value). */
+function checkPower() {
+  const value = Number($("powerLimit").value);
+  let ok = Number.isFinite(value) && value > 0 && value <= 1, message = "";
+  if (!ok) message = "0 より大きく 1 以下の数にしてください";
+  else if (powerCeiling === null) { ok = false; message = "車の天井がまだ分かりません（車とつながると表示します）"; }
+  else if (value > powerCeiling + 1e-9) { ok = false; message = `この車の天井 ${powerCeiling.toFixed(2)} より上です。上げるには、Pi で天井を変えて入れ直します（手順書）`; }
+  powerOk = ok;
+  $("powerMsg").textContent = message;
+  $("powerMsg").className = "msg" + (ok ? "" : " err");
+  return { ok, value };
+}
+$("powerLimit").addEventListener("input", () => { checkPower(); render(); });
+$("sendPower").addEventListener("click", () => {
+  const { ok, value } = checkPower();
+  if (!ok) return;
+  $("timeline").textContent = "";
+  $("notice").textContent = "";
+  send({ op: "power", max_forward_power: value });
 });
 
 async function loadWasm() {

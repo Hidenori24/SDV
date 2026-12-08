@@ -95,3 +95,26 @@ test("an out-of-range steering limit is stopped before it is sent", () =>
     assert.equal(sent.length, 1);
     assert.ok(Math.abs(sent[0].max_steer_angle_rad - 17 * Math.PI / 180) < 1e-6);
   }));
+
+test("the drive power limit shows the car's ceiling and is not sent above it", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1);
+    await page.evaluate(() => {
+      window.__ws.emit({ type: "car", connected: true });
+      window.__ws.emit({ type: "status", active_version: "1.0.0", config_generation: 0, speed_estimate: 0, estop: false,
+        updating: false, max_forward_power: 0.3, max_forward_power_ceiling: 0.6 });
+    });
+    await page.waitForFunction(() => document.getElementById("powerCeiling").textContent === "0.60");
+    assert.equal(await text(page, "#powerNow"), "0.30");
+
+    await page.fill("#powerLimit", "0.9");
+    await page.locator("#powerLimit").dispatchEvent("input");
+    assert.match(await text(page, "#powerMsg"), /天井 0\.60/);
+    assert.equal(await page.locator("#sendPower").isDisabled(), true, "above the ceiling cannot be sent");
+
+    await page.fill("#powerLimit", "0.45");
+    await page.locator("#powerLimit").dispatchEvent("input");
+    await page.click("#sendPower");
+    const sent = await page.evaluate(() => window.__sent.filter((m) => m.op === "power"));
+    assert.deepEqual(sent, [{ op: "power", max_forward_power: 0.45 }]);
+  }));

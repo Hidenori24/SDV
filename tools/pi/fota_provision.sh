@@ -15,6 +15,8 @@ CALIB=${SDV_CALIB_CONFIG:-$HOME/picarx-calib.json}
 # Drive power cap while the car is driven from a screen (ADR-0006, decided 2026-12-08): 30 % of the
 # calibrated range, tyres off the ground only. Raise it only on purpose: SDV_MAX_FORWARD_POWER=0.5 ...
 MAX_FORWARD_POWER=${SDV_MAX_FORWARD_POWER:-0.3}
+# The highest limit the live screen may set later ("出力の上限"). The car refuses anything above it.
+MAX_FORWARD_POWER_CEILING=${SDV_MAX_FORWARD_POWER_CEILING:-0.6}
 IMAGES=${SDV_DEMO_IMAGES:-$HOME/sdv-demo-images}
 SERVER="" PUBLIC_KEY="" MAC_KEY=""
 while [ $# -gt 0 ]; do
@@ -27,6 +29,9 @@ while [ $# -gt 0 ]; do
   esac
 done
 fail() { echo "fota_provision: $*" >&2; exit 1; }
+python3 -c "import sys; c, g = float(sys.argv[1]), float(sys.argv[2]); sys.exit(0 if 0 < c <= g <= 1 else 1)" \
+  "$MAX_FORWARD_POWER" "$MAX_FORWARD_POWER_CEILING" \
+  || fail "need 0 < SDV_MAX_FORWARD_POWER ($MAX_FORWARD_POWER) <= SDV_MAX_FORWARD_POWER_CEILING ($MAX_FORWARD_POWER_CEILING) <= 1"
 [ -n "$SERVER" ] && [ -n "$PUBLIC_KEY" ] && [ -n "$MAC_KEY" ] || fail "--server, --public-key and --mac-key are required (see --help)"
 [[ "$PUBLIC_KEY" =~ ^[0-9a-fA-F]{64}$ ]] || fail "--public-key must be 64 hex digits"
 [[ "$MAC_KEY" =~ ^[0-9a-fA-F]{32,}$ ]] || fail "--mac-key must be at least 32 hex digits"
@@ -50,11 +55,12 @@ sudo install -m 0755 "$ROOT/rust/sdv-demo/target/release/sdv-car-agent" /usr/bin
 echo "== 2. the vehicle host's configuration (calibration from $CALIB)"
 TMP=$(mktemp -d)
 trap 'rm -rf "$TMP"' EXIT
-python3 - "$ROOT/rust/sdv-picarx/config/pi5.fota.disabled.example.json" "$CALIB" "$TMP/vehicle.json" "$MAX_FORWARD_POWER" <<'PY'
-import json, sys
+python3 - "$ROOT/rust/sdv-picarx/config/pi5.fota.disabled.example.json" "$CALIB" "$TMP/vehicle.json" "$MAX_FORWARD_POWER" "$MAX_FORWARD_POWER_CEILING" <<'PY'
+import json, os, sys
 base = json.load(open(sys.argv[1]))
 calib = json.load(open(sys.argv[2]))
 cap = float(sys.argv[4])
+ceiling = float(sys.argv[5])
 base["gpio_chip"] = "/dev/gpiochip0"            # the RP1 on the Pi 5 (checked with sdv-picarx-discover)
 base["motor"] = calib["motor"]
 base["vehicle"] = dict(calib["vehicle"])
@@ -66,6 +72,14 @@ if power > cap:
     base["vehicle"]["max_forward_power"] = cap
 else:
     print(f"  max_forward_power {power} (cap {cap})")
+# Keep a limit set from the live screen earlier (up to the ceiling), instead of resetting it.
+try:
+    kept = json.load(open("/etc/sdv-picarx/vehicle.json"))["vehicle"]["max_forward_power"]
+    if 0 < float(kept) <= ceiling:
+        base["vehicle"]["max_forward_power"] = float(kept)
+        print(f"  keeping max_forward_power {kept} set earlier (ceiling {ceiling})")
+except (OSError, KeyError, ValueError, TypeError):
+    pass
 base["core_config"] = "/etc/sdv-picarx/core.json"
 json.dump(base, open(sys.argv[3], "w"), indent=2)
 PY
@@ -96,11 +110,12 @@ echo "== 5. the car agent"
 sudo install -d -o root -g root -m 0700 /etc/sdv-demo
 printf '%s\n' "$MAC_KEY" | sudo tee /etc/sdv-demo/mac.key >/dev/null
 sudo chmod 0600 /etc/sdv-demo/mac.key
-python3 - "$ROOT/deploy/demo/agent.example.json" "$SERVER" "$PUBLIC_KEY" "$TMP/agent.json" <<'PY'
+python3 - "$ROOT/deploy/demo/agent.example.json" "$SERVER" "$PUBLIC_KEY" "$TMP/agent.json" "$MAX_FORWARD_POWER_CEILING" <<'PY'
 import json, sys
 agent = json.load(open(sys.argv[1]))
 agent["server_ws"] = f"ws://{sys.argv[2]}:8090/"
 agent["config_public_key_hex"] = sys.argv[3]
+agent["max_forward_power_ceiling"] = float(sys.argv[5])
 json.dump(agent, open(sys.argv[4], "w"), indent=2)
 PY
 sudo install -o root -g root -m 0600 "$TMP/agent.json" /etc/sdv-demo/agent.json
