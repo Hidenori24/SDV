@@ -281,6 +281,8 @@ fn status_event(state: &Shared) -> CarEvent {
         max_forward_power_ceiling: Some(state.max_forward_power_ceiling),
         speed_source: Some(state.relay.speed_estimate().source.name().into()),
         range_m: state.relay.speed_estimate().range_m,
+        gear: Some(state.relay.requested_gear()),
+        gear_engaged: Some(state.relay.engaged_gear()),
     }
 }
 
@@ -436,10 +438,11 @@ fn handle(
             throttle,
             steer,
             estop,
+            gear,
         } => {
             if let Ok(mut state) = shared.lock() {
                 if !state.updating || estop {
-                    state.relay.command(now, throttle, steer, estop);
+                    state.relay.command(now, throttle, steer, estop, gear);
                 }
             }
         }

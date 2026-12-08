@@ -1,10 +1,17 @@
-//! Driver input relay on the car: dead-man timeout, latched E-stop, and the speed estimate.
+//! Driver input relay on the car: dead-man timeout, latched E-stop, the gear, and the speed estimate.
 //!
 //! The speed comes from `sdv_picarx::speed` (#161): a prediction from the commanded throttle,
 //! corrected by the front ultrasonic sensor whenever it measures (`add_range`).
+//!
+//! The gear (ADR-0007): the relay starts in N and returns to N on E-stop; after an E-stop it
+//! accepts D or R only once the driver has asked for N again. It passes the requested gear on to
+//! the vehicle host, whose VCU engages it. To report the engaged gear and to predict the speed in
+//! the right direction, the relay runs the same `step_gear` with the same inputs (the speed it
+//! sends and the E-stop).
 
 use std::time::{Duration, Instant};
 
+use sdv_core::model::{step_gear, Gear, GearParams, GearState};
 use sdv_picarx::speed::{RangeSample, SpeedEstimate, SpeedEstimator, SpeedParams, SpeedSource};
 
 /// Speed below which the car counts as standing still (m/s).
@@ -20,6 +27,8 @@ pub struct DriveFrame {
     pub throttle: f32,
     pub steer: f32,
     pub estop: bool,
+    /// The requested gear; the vehicle host's VCU decides when it engages.
+    pub gear: Gear,
 }
 
 /// CLOCK_MONOTONIC in nanoseconds (the clock of the sensor's edge timestamps and of the vehicle
@@ -47,6 +56,12 @@ pub struct DriveRelay {
     anchor: (Instant, u64),
     last_frame_at: Option<Instant>,
     zero_throttle_since: Option<Instant>,
+    /// The gear the driver asked for (N at start and after an E-stop).
+    requested: Gear,
+    /// Set by an E-stop: D or R are refused until the driver asks for N.
+    needs_neutral: bool,
+    /// The engaged gear, mirrored from the VCU's selection.
+    gear: GearState,
 }
 
 impl DriveRelay {
@@ -69,6 +84,9 @@ impl DriveRelay {
             anchor: (Instant::now(), monotonic_ns()),
             last_frame_at: None,
             zero_throttle_since: None,
+            requested: Gear::N,
+            needs_neutral: false,
+            gear: GearState::default(),
         }
     }
 
@@ -86,9 +104,18 @@ impl DriveRelay {
         self.estimator.add_range(sample, self.steer)
     }
 
-    pub fn command(&mut self, now: Instant, throttle: f32, steer: f32, estop: bool) {
+    pub fn command(&mut self, now: Instant, throttle: f32, steer: f32, estop: bool, gear: Gear) {
         self.estop = estop;
         self.last = Some((now, throttle, steer));
+        if estop {
+            self.requested = Gear::N;
+            self.needs_neutral = true;
+        } else if gear == Gear::N {
+            self.requested = Gear::N;
+            self.needs_neutral = false;
+        } else if !self.needs_neutral {
+            self.requested = gear;
+        }
     }
 
     /// Forget the driver (for example while an update runs). E-stop stays as it is.
@@ -110,8 +137,22 @@ impl DriveRelay {
             .map_or(0.0, |at| now.duration_since(at).as_secs_f32());
         self.last_frame_at = Some(now);
         self.steer = steer;
+        // The same selection as the VCU, from the speed sent with the previous frame.
+        self.gear = step_gear(
+            &self.gear,
+            self.requested,
+            self.estimate.speed_mps,
+            self.estop,
+            dt,
+            &GearParams::default(),
+        );
+        let direction = if self.gear.gear == self.requested {
+            self.gear.gear.direction()
+        } else {
+            0.0
+        };
         let now_ns = self.ns_at(now);
-        self.estimator.predict(dt, throttle, now_ns);
+        self.estimator.predict(dt, throttle * direction, now_ns);
         self.estimate = self.estimator.estimate(now_ns);
         if throttle > 0.0 {
             self.zero_throttle_since = None;
@@ -122,7 +163,18 @@ impl DriveRelay {
             throttle,
             steer,
             estop: self.estop,
+            gear: self.requested,
         }
+    }
+
+    /// The gear the driver asked for.
+    pub fn requested_gear(&self) -> Gear {
+        self.requested
+    }
+
+    /// The engaged gear. It differs from the requested one while a change waits.
+    pub fn engaged_gear(&self) -> Gear {
+        self.gear.gear
     }
 
     pub fn speed(&self) -> f32 {
@@ -168,6 +220,7 @@ pub fn input_packet(sequence: u64, sampled_at_ns: u64, frame: DriveFrame, speed:
         "throttle": frame.throttle,
         "brake": 0.0,
         "steer": frame.steer,
+        "gear": frame.gear,
         "estop": frame.estop,
         "vehicle": {"t": 0.0, "x": 0.0, "y": 0.0, "yaw": 0.0, "v": speed, "yaw_rate": 0.0, "wheel_omega": 0.0},
     })
@@ -185,7 +238,7 @@ mod tests {
     fn drive_command_expires_after_deadman() {
         let t0 = Instant::now();
         let mut relay = DriveRelay::new(DEADMAN, 1.0);
-        relay.command(t0, 0.3, 0.5, false);
+        relay.command(t0, 0.3, 0.5, false, Gear::D);
         let held = relay.frame(t0 + Duration::from_millis(290));
         assert_eq!((held.throttle, held.steer), (0.3, 0.5));
         let expired = relay.frame(t0 + Duration::from_millis(310));
@@ -196,7 +249,7 @@ mod tests {
     fn estop_latches_until_released() {
         let t0 = Instant::now();
         let mut relay = DriveRelay::new(DEADMAN, 1.0);
-        relay.command(t0, 0.3, 0.0, true);
+        relay.command(t0, 0.3, 0.0, true, Gear::D);
         let frame = relay.frame(t0);
         assert!(frame.estop);
         assert_eq!(frame.throttle, 0.0);
@@ -204,8 +257,73 @@ mod tests {
             relay.frame(t0 + Duration::from_secs(5)).estop,
             "latched past the dead-man time"
         );
-        relay.command(t0 + Duration::from_secs(5), 0.0, 0.0, false);
+        relay.command(t0 + Duration::from_secs(5), 0.0, 0.0, false, Gear::D);
         assert!(!relay.frame(t0 + Duration::from_secs(5)).estop);
+    }
+
+    /// Hold `throttle` in `gear` for `ms`, one frame every 20 ms.
+    fn hold(relay: &mut DriveRelay, from: Instant, ms: u64, throttle: f32, gear: Gear) -> Instant {
+        let mut now = from;
+        while now < from + Duration::from_millis(ms) {
+            relay.command(now, throttle, 0.0, false, gear);
+            relay.frame(now);
+            now += Duration::from_millis(20);
+        }
+        now
+    }
+
+    #[test]
+    fn starts_in_n_and_n_does_not_move() {
+        let t0 = Instant::now();
+        let mut relay = DriveRelay::new(DEADMAN, 1.0);
+        assert_eq!(relay.requested_gear(), Gear::N);
+        hold(&mut relay, t0, 1000, 0.5, Gear::N);
+        assert_eq!(relay.engaged_gear(), Gear::N);
+        assert_eq!(relay.speed(), 0.0);
+    }
+
+    #[test]
+    fn reverse_predicts_a_negative_speed() {
+        let t0 = Instant::now();
+        let mut relay = DriveRelay::new(DEADMAN, 1.0);
+        hold(&mut relay, t0, 2000, 0.4, Gear::R);
+        assert_eq!(relay.engaged_gear(), Gear::R);
+        assert!((relay.speed() + 0.4).abs() < 0.02, "{}", relay.speed());
+    }
+
+    #[test]
+    fn d_to_r_waits_for_standstill() {
+        let t0 = Instant::now();
+        let mut relay = DriveRelay::new(DEADMAN, 1.0);
+        let now = hold(&mut relay, t0, 2000, 0.4, Gear::D);
+        // R requested while rolling: D stays engaged, nothing drives, the speed decays.
+        let now = hold(&mut relay, now, 300, 0.4, Gear::R);
+        assert_eq!(relay.requested_gear(), Gear::R);
+        assert_eq!(relay.engaged_gear(), Gear::D);
+        assert!(relay.speed() > 0.02);
+        let now = hold(&mut relay, now, 4000, 0.4, Gear::R);
+        assert_eq!(relay.engaged_gear(), Gear::R);
+        hold(&mut relay, now, 2000, 0.4, Gear::R);
+        assert!(relay.speed() < -0.3, "{}", relay.speed());
+    }
+
+    #[test]
+    fn after_an_estop_d_or_r_needs_n_first() {
+        let t0 = Instant::now();
+        let mut relay = DriveRelay::new(DEADMAN, 1.0);
+        let now = hold(&mut relay, t0, 200, 0.3, Gear::R);
+        assert_eq!(relay.engaged_gear(), Gear::R);
+        relay.command(now, 0.3, 0.0, true, Gear::R);
+        let frame = relay.frame(now);
+        assert_eq!((frame.gear, relay.engaged_gear()), (Gear::N, Gear::N));
+        // Released, but the screen still asks for R: refused.
+        let now = hold(&mut relay, now, 200, 0.3, Gear::R);
+        assert_eq!(relay.requested_gear(), Gear::N);
+        // N, then R again: accepted.
+        let now = hold(&mut relay, now, 40, 0.0, Gear::N);
+        hold(&mut relay, now, 200, 0.3, Gear::R);
+        assert_eq!(relay.requested_gear(), Gear::R);
+        assert_eq!(relay.engaged_gear(), Gear::R);
     }
 
     #[test]
@@ -214,7 +332,7 @@ mod tests {
         let mut relay = DriveRelay::new(DEADMAN, 1.0);
         let mut now = t0;
         for _ in 0..200 {
-            relay.command(now, 0.5, 0.0, false);
+            relay.command(now, 0.5, 0.0, false, Gear::D);
             relay.frame(now);
             now += Duration::from_millis(20);
         }
@@ -238,7 +356,7 @@ mod tests {
         let mut now = from;
         let mut k = 0u64;
         while now < from + Duration::from_millis(ms) {
-            relay.command(now, throttle, 0.0, false);
+            relay.command(now, throttle, 0.0, false, Gear::D);
             if k.is_multiple_of(5) {
                 let t = now.duration_since(from).as_secs_f32();
                 relay.add_range(RangeSample {
@@ -284,13 +402,13 @@ mod tests {
         let mut relay = DriveRelay::new(DEADMAN, 1.0);
         let mut now = t0;
         for _ in 0..50 {
-            relay.command(now, 0.3, 0.0, false);
+            relay.command(now, 0.3, 0.0, false, Gear::D);
             relay.frame(now);
             now += Duration::from_millis(20);
         }
         assert!(!relay.is_stationary(now));
         let stop = now;
-        relay.command(stop, 0.0, 0.0, false); // the driver lets go
+        relay.command(stop, 0.0, 0.0, false, Gear::D); // the driver lets go
         while now < stop + Duration::from_millis(2100) {
             relay.frame(now);
             now += Duration::from_millis(20);
@@ -305,6 +423,7 @@ mod tests {
             throttle: 0.2,
             steer: -0.1,
             estop: false,
+            gear: Gear::R,
         };
         let value: serde_json::Value =
             serde_json::from_str(&input_packet(7, 123, frame, 0.4)).unwrap();
@@ -315,6 +434,7 @@ mod tests {
             [
                 "brake",
                 "estop",
+                "gear",
                 "sampled_at_monotonic_ns",
                 "sequence",
                 "steer",
@@ -334,6 +454,7 @@ mod tests {
             ["t", "v", "wheel_omega", "x", "y", "yaw", "yaw_rate"]
         );
         assert_eq!(value["sequence"], 7);
+        assert_eq!(value["gear"], "R");
         assert_eq!(value["vehicle"]["v"], 0.4f32 as f64);
     }
 }

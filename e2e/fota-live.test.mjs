@@ -44,6 +44,7 @@ test("drive pad sends only while pressed", () =>
   withPage(async (page) => {
     await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1);
     await page.evaluate(() => window.__ws.emit({ type: "car", connected: true }));
+    await page.click("#gearD");
     const pad = await page.locator("#pad").boundingBox();
     await page.mouse.move(pad.x + pad.width / 2, pad.y + pad.height * 0.2);
     await page.mouse.down();
@@ -52,11 +53,38 @@ test("drive pad sends only while pressed", () =>
     const drives = await page.evaluate(() => window.__sent.filter((m) => m.op === "drive"));
     assert.ok(drives.length >= 5, `sent while pressed: ${drives.length}`);
     assert.ok(drives.some((m) => m.throttle > 0.1), "upper part of the pad means forward");
+    assert.ok(drives.every((m) => m.gear === "D"), "every drive command carries the selected gear");
     assert.equal(drives.at(-1).throttle, 0, "letting go sends throttle 0");
     const count = drives.length;
     await page.waitForTimeout(300);
     const after = await page.evaluate(() => window.__sent.filter((m) => m.op === "drive").length);
     assert.equal(after, count, "nothing is sent after letting go");
+  }));
+
+test("the gear starts in N, goes back to N on E-Stop, and shows a change that waits", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1);
+    await page.evaluate(() => window.__ws.emit({ type: "car", connected: true }));
+    assert.equal(await page.getAttribute("#gearN", "aria-pressed"), "true", "starts in N");
+    await page.click("#gearR");
+    assert.equal(await page.getAttribute("#gearR", "aria-pressed"), "true");
+    let last = await page.evaluate(() => window.__sent.filter((m) => m.op === "drive").at(-1));
+    assert.deepEqual([last.gear, last.throttle], ["R", 0], "selecting a gear sends it without driving");
+    assert.match(await text(page, "#padHint"), /後ろ/);
+
+    // The car still rolls forward in D: the screen says the change waits.
+    await page.evaluate(() => window.__ws.emit({ type: "status", active_version: "1.0.0", config_generation: 0, speed_estimate: 0.2, estop: false, updating: false, gear: "R", gear_engaged: "D" }));
+    assert.match(await text(page, "#gearState"), /止まるまで D のまま/);
+    assert.match(await text(page, "#gearNow"), /R \/ D/);
+
+    await page.click("#estop");
+    assert.equal(await page.getAttribute("#gearN", "aria-pressed"), "true", "E-Stop returns to N");
+    assert.equal(await page.locator("#gearD").isDisabled(), true, "D and R are off while E-Stop is latched");
+    last = await page.evaluate(() => window.__sent.filter((m) => m.op === "drive").at(-1));
+    assert.deepEqual([last.estop, last.gear], [true, "N"]);
+    await page.click("#release");
+    assert.equal(await page.locator("#gearR").isDisabled(), false);
+    assert.equal(await page.getAttribute("#gearN", "aria-pressed"), "true", "still N after the release: select again");
   }));
 
 test("an update request and the car's progress show on the timeline", () =>
