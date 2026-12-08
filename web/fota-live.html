@@ -1,0 +1,89 @@
+<!doctype html>
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="description" content="同じネットワークの PiCar-X を、ブラウザから運転し、FOTA でソフトを入れ替え、Config の数字を変えるライブデモ。">
+<title>実機 FOTA ライブ | SDV</title>
+<style>
+:root{color-scheme:light dark;--bg:#f4f5f7;--panel:#fff;--ink:#1d2330;--sub:#626b7b;--line:#dfe3ea;--accent:#2563eb;--accent-soft:#eaf0ff;--ok:#15803d;--ok-soft:#e8f7ed;--warn:#b45309;--warn-soft:#fff4df;--bad:#b91c1c;--bad-soft:#fff0ef}
+@media(prefers-color-scheme:dark){:root{--bg:#0f131a;--panel:#171c26;--ink:#e6e9f0;--sub:#a4adbf;--line:#303847;--accent:#85aaff;--accent-soft:#1e2b45;--ok:#5ed28a;--ok-soft:#173323;--warn:#ffc45e;--warn-soft:#382d18;--bad:#ff8585;--bad-soft:#3d2225}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,-apple-system,"Segoe UI","Hiragino Sans",sans-serif}
+header,main{max-width:1080px;margin:auto;padding:14px 16px}header{display:flex;flex-wrap:wrap;align-items:center;gap:10px}header h1{font-size:19px;margin:0}header nav{margin-left:auto;font-size:14px}a{color:var(--accent)}
+.pill{display:inline-flex;align-items:center;gap:6px;border:1px solid var(--line);border-radius:999px;padding:2px 10px;font-size:13px;color:var(--sub)}.pill.ok{color:var(--ok);border-color:var(--ok);background:var(--ok-soft)}.pill.bad{color:var(--bad);border-color:var(--bad);background:var(--bad-soft)}
+.grid{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:14px}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:16px;margin-bottom:14px}.card h2{font-size:17px;margin:0 0 6px}.sub{color:var(--sub);font-size:13px;margin:2px 0 12px}
+.metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.metric{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:8px 10px}.metric span{display:block;color:var(--sub);font-size:12px}.metric strong{font-size:17px;font-variant-numeric:tabular-nums}
+#pad{position:relative;height:260px;border-radius:14px;border:2px dashed var(--line);background:var(--bg);touch-action:none;user-select:none;cursor:grab}#pad.active{border-color:var(--accent);background:var(--accent-soft)}#pad .hint{position:absolute;inset:0;display:grid;place-items:center;color:var(--sub);font-size:14px;text-align:center;pointer-events:none}#knob{position:absolute;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:var(--accent);opacity:.85;left:50%;top:85%;pointer-events:none}
+.row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px}
+button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:10px 14px;cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:disabled{opacity:.5;cursor:not-allowed}button.estop{background:var(--bad);color:#fff;border-color:var(--bad);font-weight:700}button.primary{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700}
+.fw{display:grid;grid-template-columns:1fr 1fr;gap:10px}.fw button{text-align:left}.fw button small{display:block;color:var(--sub);font-size:12px}.fw button.warnbtn{border-style:dashed}
+#timeline{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:6px}#timeline li{border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px}#timeline li b{margin-right:6px}#timeline li.committed,#timeline li.healthy{border-color:var(--ok);background:var(--ok-soft)}#timeline li.rolled_back,#timeline li.trial{border-color:var(--warn);background:var(--warn-soft)}#timeline li.rejected{border-color:var(--bad);background:var(--bad-soft)}
+input[type=number]{font:inherit;width:90px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}.msg{font-size:13px;min-height:20px;white-space:pre-wrap;margin-top:8px}.msg.err{color:var(--bad)}.notice{background:var(--warn-soft);border-radius:9px;padding:8px 12px;font-size:13px;margin-top:10px;min-height:0}.notice:empty{display:none}
+label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-size:13px;width:220px;padding:4px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink)}
+@media(max-width:780px){.grid{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}}
+</style>
+</head>
+<body>
+<header>
+  <h1>実機 FOTA ライブ</h1>
+  <span id="serverState" class="pill bad">サーバ: 未接続</span>
+  <span id="carState" class="pill bad">車: 未接続</span>
+  <nav><a href="index.html">シミュレータ</a> · <a href="fota-demo.html">ブラウザだけの FOTA デモ</a></nav>
+</header>
+<main>
+  <p class="sub">同じネットワークにある PiCar-X を、この画面から運転して、ソフト（FW）を FOTA で入れ替え、Config の数字を変えられます。更新は 1 度に 1 つ。入れてよいか、確定するかは、車が自分で決めます。
+    <label class="addr">サーバ <input id="serverUrl" spellcheck="false"></label></p>
+
+  <div class="grid">
+    <section class="card">
+      <h2>1. 運転する</h2>
+      <p class="sub">パッドを押している間だけ走ります。上ほど速く（上限 0.5）、左右でステア。指を離すか、通信が 0.3 秒途絶えると止まります。更新の間は走れません。</p>
+      <div id="pad" aria-label="運転パッド"><div class="hint">押して上へ = 前進<br>左右 = ステア</div><div id="knob"></div></div>
+      <div class="row">
+        <button id="estop" class="estop">E-Stop</button>
+        <button id="release">E-Stop を解除</button>
+        <span id="driveState" class="pill">停止中</span>
+      </div>
+      <div class="metrics" style="margin-top:12px">
+        <div class="metric"><span>推定速度（測っていない）</span><strong id="speed">0.00 m/s</strong></div>
+        <div class="metric"><span>E-Stop</span><strong id="estopState">—</strong></div>
+        <div class="metric"><span>更新中</span><strong id="updating">—</strong></div>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>2. ソフト（FW）を FOTA で入れ替える</h2>
+      <p class="sub">選んだ版を、サーバがその場で署名して車へ送ります。版番号は毎回 1 つ上がります（車は古い版番号を拒否します）。</p>
+      <div class="fw">
+        <button id="fw10" data-variant="1.0">v1.0<small>ゆっくり点滅・ステアを 1 回振る</small></button>
+        <button id="fw11" data-variant="1.1">v1.1<small>速い点滅・ステアを 2 回振る</small></button>
+        <button id="fwBroken" data-variant="broken" class="warnbtn">壊れた版<small>試験起動で不合格 → 自動で元に戻る</small></button>
+        <button id="fwTampered" data-variant="tampered" class="warnbtn">改ざんした更新<small>署名が合わず、車が拒否する</small></button>
+      </div>
+      <div class="metrics" style="margin-top:12px">
+        <div class="metric"><span>車の版（確定）</span><strong id="activeVersion">—</strong></div>
+        <div class="metric"><span>試験中の版</span><strong id="trialVersion">—</strong></div>
+        <div class="metric"><span>Config の世代</span><strong id="configGen">—</strong></div>
+      </div>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card">
+      <h2>3. 数字（Config）を変える</h2>
+      <p class="sub">ステアの最大角。起動時に振る大きさが変わります。車と同じ検査（Rust の WebAssembly）を、送る前にこの画面でも行います。</p>
+      <div class="row"><label>最大角 <input id="steerDeg" type="number" min="1" max="60" step="1" value="20"> 度</label><button id="sendConfig" class="primary">この値を車へ</button></div>
+      <div id="configMsg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <h2>4. 更新の流れ</h2>
+      <p class="sub">取得 → 検査 → 書き込み → 再起動 → 試験起動 → 合格 → 確定（または、元に戻す / 拒否）</p>
+      <div id="notice" class="notice" role="status" aria-live="polite"></div>
+      <ol id="timeline" aria-live="polite"></ol>
+    </section>
+  </div>
+</main>
+<script src="fota-live.js"></script>
+</body>
+</html>

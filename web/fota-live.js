@@ -1,0 +1,204 @@
+// Live FOTA screen: drive the PiCar-X, install FW over FOTA, change a Config number.
+// Talks to sdv-demo-server over WebSocket. The car decides; this screen only asks.
+"use strict";
+const $ = (id) => document.getElementById(id);
+
+const SEND_PERIOD_MS = 50;      // drive commands while the pad is pressed (the car's dead-man is 300 ms)
+const ESTOP_PERIOD_MS = 200;    // E-stop keeps being repeated while latched
+const MAX_THROTTLE = 0.5;
+const STEP_NAMES = { fetch: "取得", verify: "検査", write: "書き込み", restart: "再起動", trial: "試験起動", healthy: "合格", committed: "確定", rolled_back: "元に戻した", rejected: "拒否" };
+
+let ws = null, connected = false, carConnected = false, busy = false, updating = false;
+let estopLatched = false, pressed = false, drive = { throttle: 0, steer: 0 };
+let driveTimer = null, estopTimer = null;
+
+// ---------------------------------------------------------------- connection
+const defaultUrl = () => `ws://${location.hostname || "localhost"}:8090/`;
+function storedUrl() { try { return localStorage.getItem("sdvLiveServer"); } catch { return null; } }
+function storeUrl(url) { try { localStorage.setItem("sdvLiveServer", url); } catch { /* private mode: keep it in memory */ } }
+$("serverUrl").value = storedUrl() || defaultUrl();
+$("serverUrl").addEventListener("change", () => { storeUrl($("serverUrl").value.trim()); ws?.close(); });
+
+function send(obj) { if (ws && ws.readyState === 1) ws.send(JSON.stringify(obj)); }
+
+function connect() {
+  ws = new WebSocket($("serverUrl").value.trim() || defaultUrl());
+  ws.onopen = () => { connected = true; send({ role: "ui" }); render(); };
+  ws.onclose = () => { connected = false; carConnected = false; stopDriving(false); render(); setTimeout(connect, 1500); };
+  ws.onerror = () => {};
+  ws.onmessage = (event) => { try { onMessage(JSON.parse(event.data)); } catch { /* ignore a malformed message */ } };
+}
+
+function onMessage(m) {
+  switch (m.type) {
+    case "car": carConnected = !!m.connected; break;
+    case "queue": busy = !!m.busy; break;
+    case "notice": $("notice").textContent = m.text; break;
+    case "status":
+      $("activeVersion").textContent = m.active_version ?? "—";
+      $("trialVersion").textContent = m.trial_version ?? "なし";
+      $("configGen").textContent = String(m.config_generation ?? "—");
+      $("speed").textContent = `${(m.speed_estimate ?? 0).toFixed(2)} m/s`;
+      $("estopState").textContent = m.estop ? "ON" : "OFF";
+      updating = !!m.updating;
+      $("updating").textContent = updating ? "はい" : "いいえ";
+      break;
+    case "progress": addStep(m.step, m.detail); break;
+  }
+  render();
+}
+
+function addStep(step, detail) {
+  if (step === "fetch") { $("timeline").textContent = ""; $("notice").textContent = ""; }
+  const li = document.createElement("li");
+  li.className = step;
+  const b = document.createElement("b");
+  b.textContent = STEP_NAMES[step] ?? step;
+  li.append(b, document.createTextNode(detail ?? ""));
+  $("timeline").append(li);
+}
+
+function render() {
+  $("serverState").textContent = connected ? "サーバ: 接続" : "サーバ: 未接続";
+  $("serverState").className = "pill " + (connected ? "ok" : "bad");
+  $("carState").textContent = carConnected ? "車: 接続" : "車: 未接続";
+  $("carState").className = "pill " + (carConnected ? "ok" : "bad");
+  const canUpdate = connected && carConnected && !busy;
+  for (const id of ["fw10", "fw11", "fwBroken", "fwTampered"]) $(id).disabled = !canUpdate;
+  $("sendConfig").disabled = !canUpdate || !configOk;
+  $("driveState").textContent = estopLatched ? "E-Stop 中" : pressed ? `走行中 ${drive.throttle.toFixed(2)}` : updating ? "更新中（走れません）" : "停止中";
+}
+
+// ---------------------------------------------------------------- driving
+function padValues(event) {
+  const r = $("pad").getBoundingClientRect();
+  const x = Math.min(Math.max((event.clientX - r.left) / r.width, 0), 1);
+  const y = Math.min(Math.max((event.clientY - r.top) / r.height, 0), 1);
+  $("knob").style.left = `${x * 100}%`;
+  $("knob").style.top = `${y * 100}%`;
+  // bottom 15 % of the pad is "stopped"; above it the throttle grows to MAX_THROTTLE at the top
+  const throttle = Math.max(0, (0.85 - y) / 0.85) * MAX_THROTTLE;
+  return { throttle: Math.round(throttle * 100) / 100, steer: Math.round((x * 2 - 1) * 100) / 100 };
+}
+
+function sendDrive() { send({ op: "drive", throttle: drive.throttle, steer: drive.steer, estop: estopLatched }); }
+
+function startDriving(event) {
+  if (!connected || !carConnected) return;
+  pressed = true;
+  $("pad").classList.add("active");
+  $("pad").setPointerCapture?.(event.pointerId);
+  drive = padValues(event);
+  sendDrive();
+  clearInterval(driveTimer);
+  driveTimer = setInterval(sendDrive, SEND_PERIOD_MS);
+  render();
+}
+
+function stopDriving(sendStop = true) {
+  if (!pressed) return;
+  pressed = false;
+  clearInterval(driveTimer);
+  drive = { throttle: 0, steer: 0 };
+  $("pad").classList.remove("active");
+  $("knob").style.left = "50%";
+  $("knob").style.top = "85%";
+  if (sendStop) sendDrive();
+  render();
+}
+
+$("pad").addEventListener("pointerdown", startDriving);
+$("pad").addEventListener("pointermove", (e) => { if (pressed) drive = padValues(e); });
+for (const type of ["pointerup", "pointercancel", "lostpointercapture"]) $("pad").addEventListener(type, () => stopDriving());
+document.addEventListener("visibilitychange", () => { if (document.hidden) stopDriving(); });
+window.addEventListener("blur", () => stopDriving());
+
+$("estop").addEventListener("click", () => {
+  estopLatched = true;
+  stopDriving(false);
+  sendDrive();
+  clearInterval(estopTimer);
+  estopTimer = setInterval(sendDrive, ESTOP_PERIOD_MS);
+  render();
+});
+$("release").addEventListener("click", () => {
+  estopLatched = false;
+  clearInterval(estopTimer);
+  sendDrive();
+  render();
+});
+
+// ---------------------------------------------------------------- FW
+for (const id of ["fw10", "fw11", "fwBroken", "fwTampered"]) {
+  $(id).addEventListener("click", () => {
+    $("timeline").textContent = "";
+    $("notice").textContent = "";
+    send({ op: "install", variant: $(id).dataset.variant });
+  });
+}
+
+// ---------------------------------------------------------------- Config (checked with sdv_core.wasm first)
+let wasm = null, configOk = false;
+const ADR0003_RANGE_RAD = [0.05, 0.6]; // used only if the WebAssembly cannot load
+
+function checkConfig() {
+  const degrees = Number($("steerDeg").value);
+  const rad = degrees * Math.PI / 180;
+  const json = JSON.stringify({ schema: 1, steering: { max_steer_angle_rad: rad } });
+  let ok, message;
+  if (!Number.isFinite(degrees)) {
+    ok = false; message = "数字を入れてください";
+  } else if (wasm) {
+    const bytes = new TextEncoder().encode(json);
+    const p = wasm.sdv_alloc(bytes.length);
+    new Uint8Array(wasm.memory.buffer, p, bytes.length).set(bytes);
+    const result = wasm.sdv_derived_json_for(p, bytes.length);
+    wasm.sdv_free(p, bytes.length);
+    const text = new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.sdv_buf_ptr(), wasm.sdv_buf_len()).slice());
+    ok = result === 0;
+    if (ok) {
+      const radius = JSON.parse(text).derived?.min_turn_radius_m;
+      message = `車と同じ検査に合格。最小回転半径 ${radius?.toFixed(2)} m`;
+    } else {
+      message = `範囲外（車も拒否します）: ${text}`;
+    }
+  } else {
+    ok = rad >= ADR0003_RANGE_RAD[0] && rad <= ADR0003_RANGE_RAD[1];
+    message = ok ? "範囲内（WebAssembly を読めないので、簡易の検査）" : "範囲外（車も拒否します）";
+  }
+  configOk = ok;
+  $("configMsg").textContent = message;
+  $("configMsg").className = "msg" + (ok ? "" : " err");
+  render();
+  return { ok, rad };
+}
+$("steerDeg").addEventListener("input", checkConfig);
+$("sendConfig").addEventListener("click", () => {
+  const { ok, rad } = checkConfig();
+  if (!ok) return;
+  $("timeline").textContent = "";
+  $("notice").textContent = "";
+  send({ op: "config", max_steer_angle_rad: rad });
+});
+
+async function loadWasm() {
+  try {
+    const response = await fetch("sdv_core.wasm");
+    if (!response.ok) throw new Error(String(response.status));
+    const { instance } = await WebAssembly.instantiate(await response.arrayBuffer(), {});
+    wasm = instance.exports;
+  } catch {
+    wasm = null; // the simple range check above is used instead
+  }
+  window.__wasmReady = wasm !== null;
+  checkConfig();
+}
+
+render();
+loadWasm();
+if (location.protocol === "https:") {
+  // A secure page cannot open ws:// to the house network (mixed content), so don't try.
+  $("notice").textContent = "この画面は https で開かれているため、家のネットワークの車にはつながりません。更新サーバ（sdv-demo-server）の http://<PC のアドレス>:8080/ から開いてください。";
+} else {
+  connect();
+}
