@@ -17,7 +17,7 @@ use std::time::{Duration, Instant, SystemTime};
 
 use sdv_demo::protocol::{self, CarCommand, CarEvent, Step};
 use sdv_demo::server::{
-    config_for_steer, tamper, DriveLimiter, UpdateGate, Variant, VersionCounter,
+    config_for_steer, drive_power_limits, tamper, DriveLimiter, UpdateGate, Variant, VersionCounter,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -382,7 +382,7 @@ fn hub(
                             );
                         }
                     }
-                    "install" | "config" => {
+                    "install" | "config" | "power" => {
                         if car.is_none() {
                             if let Some((tx, _)) = uis.get(&id) {
                                 let _ = tx.send(notice("車がつながっていません"));
@@ -419,6 +419,30 @@ fn hub(
                             thread::spawn(move || {
                                 let _ = tx.send(HubIn::Signed(job.run()));
                             });
+                        } else if kind == "power" {
+                            let value = op
+                                .get("max_forward_power")
+                                .and_then(Value::as_f64)
+                                .unwrap_or(f64::NAN);
+                            match drive_power_limits(value) {
+                                Ok(limits_json) => {
+                                    let signature =
+                                        sdv_sec::ed25519_sign(&seed, limits_json.as_bytes());
+                                    let command = CarCommand::SetDrivePower {
+                                        limits_json,
+                                        signature_hex: protocol::to_hex(&signature),
+                                    };
+                                    let _ = hub_tx.send(HubIn::Signed(Ok(command)));
+                                }
+                                Err(reason) => {
+                                    gate.finish();
+                                    broadcast(&uis, &notice(&format!("送りません: {reason}")));
+                                    broadcast(
+                                        &uis,
+                                        &json!({"type": "queue", "busy": false}).to_string(),
+                                    );
+                                }
+                            }
                         } else {
                             let angle = op
                                 .get("max_steer_angle_rad")

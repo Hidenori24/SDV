@@ -45,6 +45,21 @@ struct AgentConfig {
     max_speed_mps: f32,
     config_schema: u32,
     signal_if_version: u32,
+    /// The vehicle host's configuration, which holds the drive power limit.
+    #[serde(default = "default_vehicle_config")]
+    vehicle_config: PathBuf,
+    /// The highest drive power limit the screen may set (ADR-0006). Without it, the screen cannot
+    /// raise the limit above 0.3.
+    #[serde(default = "default_power_ceiling")]
+    max_forward_power_ceiling: f32,
+}
+
+fn default_vehicle_config() -> PathBuf {
+    PathBuf::from("/etc/sdv-picarx/vehicle.json")
+}
+
+fn default_power_ceiling() -> f32 {
+    0.3
 }
 
 struct Shared {
@@ -53,6 +68,8 @@ struct Shared {
     active_version: String,
     trial_version: Option<String>,
     config_generation: u32,
+    max_forward_power: Option<f32>,
+    max_forward_power_ceiling: f32,
 }
 
 struct RealSystem;
@@ -137,6 +154,8 @@ fn run() -> Result<(), String> {
         download_path: config.fota_state_root.join("incoming.sdvf"),
         trial_timeout: Duration::from_secs(30),
         config_health_timeout: Duration::from_secs(5),
+        vehicle_config: config.vehicle_config.clone(),
+        max_forward_power_ceiling: config.max_forward_power_ceiling,
     });
     let (active, trial) = agent::fota_status(&mut RealSystem, &settings);
     let shared = Arc::new(Mutex::new(Shared {
@@ -145,6 +164,8 @@ fn run() -> Result<(), String> {
         active_version: active.unwrap_or_else(|| "unknown".into()),
         trial_version: trial,
         config_generation: 0,
+        max_forward_power: agent::read_drive_power(&mut RealSystem, &settings),
+        max_forward_power_ceiling: settings.max_forward_power_ceiling,
     }));
     spawn_input_loop(Arc::clone(&shared), &config.input_socket)?;
     let (events_tx, events_rx) = mpsc::channel::<CarEvent>();
@@ -244,6 +265,8 @@ fn status_event(state: &Shared) -> CarEvent {
         estop: state.relay.estop(),
         config_generation: state.config_generation,
         updating: state.updating,
+        max_forward_power: state.max_forward_power,
+        max_forward_power_ceiling: Some(state.max_forward_power_ceiling),
     }
 }
 
@@ -300,11 +323,13 @@ fn serve(
             let updating = shared.lock().map(|s| s.updating).unwrap_or(true);
             if !updating {
                 let (active, trial) = agent::fota_status(&mut RealSystem, settings);
+                let power = agent::read_drive_power(&mut RealSystem, settings);
                 if let Ok(mut state) = shared.lock() {
                     if let Some(active) = active {
                         state.active_version = active;
                     }
                     state.trial_version = trial;
+                    state.max_forward_power = power;
                 }
             }
         }
@@ -388,6 +413,30 @@ fn handle(
                 finish_update(&shared, &settings, false);
             });
         }
+        CarCommand::SetDrivePower {
+            limits_json,
+            signature_hex,
+        } => {
+            let Some(stationary) = begin_update(shared, events_tx) else {
+                return;
+            };
+            let (shared, settings, events) =
+                (Arc::clone(shared), Arc::clone(settings), events_tx.clone());
+            thread::spawn(move || {
+                let mut sink = |event: CarEvent| {
+                    let _ = events.send(event);
+                };
+                agent::apply_drive_power(
+                    &mut RealSystem,
+                    &settings,
+                    stationary,
+                    &limits_json,
+                    &signature_hex,
+                    &mut sink,
+                );
+                finish_update(&shared, &settings, false);
+            });
+        }
         CarCommand::ApplyConfig {
             config_json,
             signature_hex,
@@ -438,6 +487,7 @@ fn finish_update(shared: &Arc<Mutex<Shared>>, settings: &UpdateSettings, config_
             state.active_version = active;
         }
         state.trial_version = trial;
+        state.max_forward_power = agent::read_drive_power(&mut RealSystem, settings);
         if config_committed {
             state.config_generation += 1;
         }

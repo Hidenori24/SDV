@@ -11,5 +11,7 @@
   "config_public_key_hex": "<sdv-demo-server が表示する Config の公開鍵（64 桁の hex）>",
   "max_speed_mps": 0.5,
   "config_schema": 1,
-  "signal_if_version": 1
+  "signal_if_version": 1,
+  "vehicle_config": "/etc/sdv-picarx/vehicle.json",
+  "max_forward_power_ceiling": 0.6
 }

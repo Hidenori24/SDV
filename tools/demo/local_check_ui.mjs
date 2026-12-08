@@ -63,6 +63,16 @@ check("a Config in range commits", r.end?.step === "committed", r.steps.join(" â
 r = await update({ op: "config", max_steer_angle_rad: 5.0 }, 3000);
 check("a Config out of range is not sent", r.end?.type === "notice", r.end?.text);
 
+await waitFor((m) => m.type === "status", 5000); // update() cleared the messages
+check("the car reports its drive power limit and ceiling", status()?.max_forward_power === 0.3 && status()?.max_forward_power_ceiling === 0.6,
+  `${status()?.max_forward_power} / ${status()?.max_forward_power_ceiling}`);
+r = await update({ op: "power", max_forward_power: 0.45 });
+check("a drive power limit under the ceiling commits", r.end?.step === "committed", r.steps.join(" â†’ "));
+await waitFor((m) => m.type === "status" && m.max_forward_power === 0.45, 5000);
+check("the car reports the new limit", status()?.max_forward_power === 0.45, String(status()?.max_forward_power));
+r = await update({ op: "power", max_forward_power: 0.9 });
+check("a drive power limit above the car's ceiling is refused by the car", r.end?.step === "rejected", r.end?.detail);
+
 send({ op: "drive", throttle: 0, steer: 0, estop: true });
 await sleep(300);
 check("E-stop reaches the vehicle input and latches", lastInput().estop === true);

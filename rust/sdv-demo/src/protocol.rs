@@ -26,6 +26,13 @@ pub enum CarCommand {
         config_json: String,
         signature_hex: String,
     },
+    /// Change the drive power limit (`vehicle.max_forward_power` of the vehicle host), signed with
+    /// Ed25519 like a Config. `limits_json` is `{"max_forward_power": <0..1>}`. The car refuses a
+    /// value above the ceiling set when it was provisioned (ADR-0006).
+    SetDrivePower {
+        limits_json: String,
+        signature_hex: String,
+    },
     /// Sent once after connecting, so the car reports its status.
     Hello,
 }
@@ -79,6 +86,12 @@ pub enum CarEvent {
         estop: bool,
         config_generation: u32,
         updating: bool,
+        /// The vehicle host's current drive power limit, if the car could read it.
+        #[serde(default)]
+        max_forward_power: Option<f32>,
+        /// The highest limit the car accepts from the screen.
+        #[serde(default)]
+        max_forward_power_ceiling: Option<f32>,
     },
     Progress {
         step: Step,

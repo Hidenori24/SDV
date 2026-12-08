@@ -70,10 +70,18 @@ label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-si
 
   <div class="grid">
     <section class="card">
-      <h2>3. 数字（Config）を変える</h2>
+      <h2>3. 数字（Config・出力の上限）を変える</h2>
       <p class="sub">ステアの最大角。起動時に振る大きさが変わります。車と同じ検査（Rust の WebAssembly）を、送る前にこの画面でも行います。</p>
       <div class="row"><label>最大角 <input id="steerDeg" type="number" min="1" max="60" step="1" value="20"> 度</label><button id="sendConfig" class="primary">この値を車へ</button></div>
       <div id="configMsg" class="msg"></div>
+      <h3 style="margin:14px 0 4px;font-size:15px">出力の上限</h3>
+      <p class="sub">駆動の強さの上限（較正した範囲に対する割合）。車が決めた天井より上は、車が受け付けません。<b>タイヤを浮かせて</b>試してから上げてください。</p>
+      <div class="row"><label>上限 <input id="powerLimit" type="number" min="0.05" max="1" step="0.05" value="0.3"></label><button id="sendPower" class="primary">この上限を車へ</button></div>
+      <div class="metrics" style="margin-top:8px">
+        <div class="metric"><span>今の上限</span><strong id="powerNow">—</strong></div>
+        <div class="metric"><span>この車の天井</span><strong id="powerCeiling">—</strong></div>
+      </div>
+      <div id="powerMsg" class="msg"></div>
     </section>
 
     <section class="card">

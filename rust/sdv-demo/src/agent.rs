@@ -31,6 +31,10 @@ pub struct UpdateSettings {
     pub download_path: PathBuf,
     pub trial_timeout: Duration,
     pub config_health_timeout: Duration,
+    /// The vehicle host's configuration (`sdv-picarx`), which holds the drive power limit.
+    pub vehicle_config: PathBuf,
+    /// The highest `max_forward_power` the screen may set (ADR-0006). Set when the car is provisioned.
+    pub max_forward_power_ceiling: f32,
 }
 
 /// Sends input datagrams to the vehicle host. The host's socket disappears while it restarts
@@ -294,6 +298,110 @@ pub fn apply_config(
     Step::RolledBack
 }
 
+/// `vehicle.max_forward_power` of the vehicle host's configuration, if it can be read.
+pub fn read_drive_power(system: &mut dyn System, settings: &UpdateSettings) -> Option<f32> {
+    let text = system.read(&settings.vehicle_config).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&text).ok()?;
+    value["vehicle"]["max_forward_power"]
+        .as_f64()
+        .map(|v| v as f32)
+}
+
+/// Change the drive power limit: verify the signature, then the value (0 < value <= ceiling), then
+/// rewrite `vehicle.max_forward_power` in the vehicle host's configuration, restart, and keep it
+/// only if health comes back. Refused unless the car is stationary, like the other updates.
+pub fn apply_drive_power(
+    system: &mut dyn System,
+    settings: &UpdateSettings,
+    stationary: bool,
+    limits_json: &str,
+    signature_hex: &str,
+    sink: &mut dyn FnMut(CarEvent),
+) -> Step {
+    if !stationary {
+        return reject(
+            sink,
+            "車が止まってから変えます（スロットル 0 が 2 秒、推定速度 0）",
+        );
+    }
+    progress(sink, Step::Verify, "出力の上限の署名と値の検査");
+    let signature: Option<[u8; 64]> =
+        from_hex(signature_hex).and_then(|bytes| bytes.try_into().ok());
+    let verified = signature.is_some_and(|signature| {
+        sdv_sec::ed25519_verify(
+            &settings.config_public_key,
+            limits_json.as_bytes(),
+            &signature,
+        )
+        .is_ok()
+    });
+    if !verified {
+        return reject(sink, "出力の上限の署名が合いません");
+    }
+    let requested = serde_json::from_str::<serde_json::Value>(limits_json)
+        .ok()
+        .and_then(|v| v["max_forward_power"].as_f64())
+        .map(|v| v as f32);
+    let ceiling = settings.max_forward_power_ceiling;
+    let value = match requested {
+        Some(v) if v.is_finite() && v > 0.0 && v <= ceiling => v,
+        Some(v) => {
+            return reject(
+                sink,
+                format!("出力の上限 {v} は範囲外です（0 より大きく、この車の天井 {ceiling} 以下）"),
+            )
+        }
+        None => return reject(sink, "出力の上限の値が読めません"),
+    };
+    let previous = match system.read(&settings.vehicle_config) {
+        Ok(text) => text,
+        Err(error) => return reject(sink, format!("車両アプリの設定を読めません: {error}")),
+    };
+    let mut config: serde_json::Value = match serde_json::from_str(&previous) {
+        Ok(value) => value,
+        Err(error) => {
+            return reject(
+                sink,
+                format!("車両アプリの設定が JSON ではありません: {error}"),
+            )
+        }
+    };
+    if !config["vehicle"].is_object() {
+        return reject(sink, "車両アプリの設定に vehicle がありません");
+    }
+    config["vehicle"]["max_forward_power"] = serde_json::json!(value);
+    let updated = serde_json::to_string_pretty(&config).expect("JSON values serialize");
+    let backup = PathBuf::from(format!("{}.prev", settings.vehicle_config.display()));
+    if let Err(error) = system.write(&backup, &previous) {
+        return reject(sink, format!("前の設定を残せません: {error}"));
+    }
+    if let Err(error) = system.write(&settings.vehicle_config, &updated) {
+        return reject(sink, format!("設定を書けません: {error}"));
+    }
+    progress(
+        sink,
+        Step::Write,
+        format!("出力の上限を {value} にしました"),
+    );
+    progress(sink, Step::Restart, "新しい上限で再起動します");
+    let _ = restart(system, settings);
+    system.sleep(Duration::from_secs(1));
+    progress(sink, Step::Trial, "health を待っています");
+    if healthy_within(system, settings) {
+        progress(sink, Step::Healthy, "health に合格");
+        progress(sink, Step::Committed, format!("出力の上限 {value} に確定"));
+        return Step::Committed;
+    }
+    let _ = system.write(&settings.vehicle_config, &previous);
+    let _ = restart(system, settings);
+    progress(
+        sink,
+        Step::RolledBack,
+        "health が合格しないので、前の出力の上限に戻しました",
+    );
+    Step::RolledBack
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -353,7 +461,124 @@ mod tests {
             download_path: "/var/lib/sdv-fota/incoming.sdvf".into(),
             trial_timeout: Duration::from_secs(30),
             config_health_timeout: Duration::from_secs(5),
+            vehicle_config: "/etc/sdv-picarx/vehicle.json".into(),
+            max_forward_power_ceiling: 0.6,
         }
+    }
+
+    const VEHICLE: &str =
+        r#"{"i2c_device":"/dev/i2c-1","vehicle":{"max_forward_power":0.3,"max_steer_rad":0.4}}"#;
+
+    fn power(value: f32) -> String {
+        serde_json::json!({"max_forward_power": value}).to_string()
+    }
+
+    fn power_system() -> FakeSystem {
+        let mut system = FakeSystem::default();
+        system
+            .files
+            .insert("/etc/sdv-picarx/vehicle.json".into(), VEHICLE.into());
+        system
+    }
+
+    #[test]
+    fn drive_power_committed_keeps_other_settings() {
+        let mut system = power_system();
+        system.health_ok = VecDeque::from([true]);
+        let json = power(0.45);
+        let mut events = Vec::new();
+        let outcome = apply_drive_power(
+            &mut system,
+            &settings(),
+            true,
+            &json,
+            &signed(&json),
+            &mut |e| events.push(e),
+        );
+        assert_eq!(outcome, Step::Committed);
+        assert_eq!(read_drive_power(&mut system, &settings()), Some(0.45));
+        let written: serde_json::Value =
+            serde_json::from_str(&system.files[Path::new("/etc/sdv-picarx/vehicle.json")]).unwrap();
+        assert_eq!(
+            written["i2c_device"], "/dev/i2c-1",
+            "only the limit changes"
+        );
+        assert_eq!(written["vehicle"]["max_steer_rad"], 0.4);
+        assert_eq!(
+            system.files[Path::new("/etc/sdv-picarx/vehicle.json.prev")],
+            VEHICLE
+        );
+    }
+
+    #[test]
+    fn drive_power_above_the_ceiling_or_not_positive_is_refused() {
+        for value in [0.61, 1.0, 0.0, -0.1] {
+            let mut system = power_system();
+            let json = power(value);
+            let outcome = apply_drive_power(
+                &mut system,
+                &settings(),
+                true,
+                &json,
+                &signed(&json),
+                &mut |_| {},
+            );
+            assert_eq!(outcome, Step::Rejected, "{value}");
+            assert_eq!(
+                system.files[Path::new("/etc/sdv-picarx/vehicle.json")],
+                VEHICLE
+            );
+            assert!(system.calls.is_empty(), "nothing restarted for {value}");
+        }
+    }
+
+    #[test]
+    fn drive_power_with_a_bad_signature_or_while_moving_is_refused() {
+        let json = power(0.4);
+        let mut system = power_system();
+        let other = sdv_sec::ed25519_sign(&[9; 32], json.as_bytes());
+        let outcome = apply_drive_power(
+            &mut system,
+            &settings(),
+            true,
+            &json,
+            &crate::protocol::to_hex(&other),
+            &mut |_| {},
+        );
+        assert_eq!(outcome, Step::Rejected);
+        let outcome = apply_drive_power(
+            &mut system,
+            &settings(),
+            false,
+            &json,
+            &signed(&json),
+            &mut |_| {},
+        );
+        assert_eq!(outcome, Step::Rejected);
+        assert_eq!(
+            system.files[Path::new("/etc/sdv-picarx/vehicle.json")],
+            VEHICLE
+        );
+    }
+
+    #[test]
+    fn drive_power_restored_when_health_fails() {
+        let mut system = power_system();
+        let json = power(0.5);
+        let outcome = apply_drive_power(
+            &mut system,
+            &settings(),
+            true,
+            &json,
+            &signed(&json),
+            &mut |_| {},
+        );
+        assert_eq!(outcome, Step::RolledBack);
+        assert_eq!(
+            system.files[Path::new("/etc/sdv-picarx/vehicle.json")],
+            VEHICLE
+        );
+        assert_eq!(read_drive_power(&mut system, &settings()), Some(0.3));
     }
 
     fn steps(events: &[CarEvent]) -> Vec<Step> {

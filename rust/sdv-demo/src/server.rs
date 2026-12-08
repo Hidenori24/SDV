@@ -114,6 +114,17 @@ pub fn config_for_steer(max_steer_angle_rad: f32) -> Result<String, String> {
     }
 }
 
+/// The signed message for a drive power limit (`SetDrivePower`). The car checks the value against
+/// its own ceiling; here only that it is a number in (0, 1].
+pub fn drive_power_limits(max_forward_power: f64) -> Result<String, String> {
+    if !max_forward_power.is_finite() || max_forward_power <= 0.0 || max_forward_power > 1.0 {
+        return Err(format!(
+            "出力の上限は 0 より大きく 1 以下です（{max_forward_power}）"
+        ));
+    }
+    Ok(serde_json::json!({"max_forward_power": max_forward_power}).to_string())
+}
+
 /// Change the last byte (inside the signed image), so the signature no longer matches.
 pub fn tamper(package: &[u8]) -> Vec<u8> {
     let mut out = package.to_vec();
@@ -150,6 +161,18 @@ impl DriveLimiter {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn drive_power_limits_are_a_number_in_zero_to_one() {
+        assert_eq!(
+            drive_power_limits(0.45).unwrap(),
+            r#"{"max_forward_power":0.45}"#
+        );
+        assert!(drive_power_limits(1.0).is_ok());
+        for bad in [0.0, -0.2, 1.01, f64::NAN, f64::INFINITY] {
+            assert!(drive_power_limits(bad).is_err(), "{bad}");
+        }
+    }
     use super::*;
     use std::time::{Duration, Instant};
 
