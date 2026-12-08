@@ -29,14 +29,19 @@
     },
     /** 送る値: f32 にそろえ、-0 を +0 にする（JSON は -0 を "0" と書くが、f32 の -0 は符号のビットが
      *  立つので、MAC の対象のバイト列が Pi の読んだ値と食い違う） */
-    driveFields({ throttle, brake, steer, estop }) {
+    driveFields({ throttle, brake, steer, estop, gear }) {
       const f32 = (v) => Math.fround(v) + 0;
-      return { throttle: f32(throttle), brake: f32(brake), steer: f32(steer), estop: !!estop };
+      const fields = { throttle: f32(throttle), brake: f32(brake), steer: f32(steer), estop: !!estop };
+      if (gear !== undefined) fields.gear = gear;
+      return fields;
     },
-    /** drive の payload: throttle・brake・steer（f32 BE）、estop（u8） */
-    drivePayload({ throttle, brake, steer, estop }) {
-      const p = new DataView(new ArrayBuffer(13));
+    /** drive の payload: throttle・brake・steer（f32 BE）、estop（u8）。ギア（ADR-0007）を送るときは、
+     *  その後ろに 1 バイト（0 N・1 D・2 R）。ギアのない古い形は 13 バイト */
+    drivePayload({ throttle, brake, steer, estop, gear }) {
+      const withGear = gear !== undefined;
+      const p = new DataView(new ArrayBuffer(withGear ? 14 : 13));
       p.setFloat32(0, throttle); p.setFloat32(4, brake); p.setFloat32(8, steer); p.setUint8(12, estop ? 1 : 0);
+      if (withGear) p.setUint8(13, { N: 0, D: 1, R: 2 }[gear]);
       return new Uint8Array(p.buffer);
     },
     /** tag = HMAC-SHA256(session_key, data_id (u16 BE) || seq (u32 BE) || payload) の先頭 8 バイト（16 進） */
@@ -175,7 +180,7 @@
     el("tw_y").textContent = f.state.y.toFixed(2);
     el("tw_yaw").textContent = deg(f.state.yaw);
     el("tw_sc").textContent = deg(f.cmd.steer_angle);
-    el("tw_in").textContent = `${f.input.throttle.toFixed(2)} / ${f.input.brake.toFixed(2)} / ${f.input.steer.toFixed(2)}`;
+    el("tw_in").textContent = `${f.input.throttle.toFixed(2)} / ${f.input.brake.toFixed(2)} / ${f.input.steer.toFixed(2)}${f.input.gear ? ` / ${f.input.gear}` : ""}`;
     const safety = SAFETY[f.safety.system_state] ?? f.safety.system_state;
     el("tw_safety").textContent = f.safety.estop ? `${safety}・E-STOP 要求あり` : safety;
     el("tw_safety").dataset.state = f.safety.system_state;

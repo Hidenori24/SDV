@@ -20,6 +20,7 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
+use sdv_core::model::Gear;
 use sdv_sec::{frame_mac_verify, hmac_sha256, Freshness, FRAME_MAC_LEN};
 use serde::Deserialize;
 
@@ -111,6 +112,9 @@ pub struct DriveCommand {
     pub brake: f32,
     pub steer: f32,
     pub estop: bool,
+    /// Requested gear (ADR-0007). `None`: a page from before the gear, which drives forward (D)
+    /// and whose MAC covers no gear byte.
+    pub gear: Option<Gear>,
 }
 
 impl DriveCommand {
@@ -124,16 +128,33 @@ impl DriveCommand {
             brake,
             steer,
             estop,
+            gear: None,
         })
     }
 
-    /// Bytes covered by the MAC: throttle, brake, steer as big-endian f32, then estop as u8.
-    pub fn payload(&self) -> [u8; 13] {
-        let mut p = [0u8; 13];
-        p[0..4].copy_from_slice(&self.throttle.to_be_bytes());
-        p[4..8].copy_from_slice(&self.brake.to_be_bytes());
-        p[8..12].copy_from_slice(&self.steer.to_be_bytes());
-        p[12] = u8::from(self.estop);
+    pub fn with_gear(self, gear: Gear) -> Self {
+        Self {
+            gear: Some(gear),
+            ..self
+        }
+    }
+
+    /// The gear to drive in: D for a page that sends none.
+    pub fn gear_or_d(&self) -> Gear {
+        self.gear.unwrap_or(Gear::D)
+    }
+
+    /// Bytes covered by the MAC: throttle, brake, steer as big-endian f32, then estop as u8, then
+    /// (only when the page sent one) the gear as u8: 0 N, 1 D, 2 R.
+    pub fn payload(&self) -> Vec<u8> {
+        let mut p = Vec::with_capacity(14);
+        p.extend_from_slice(&self.throttle.to_be_bytes());
+        p.extend_from_slice(&self.brake.to_be_bytes());
+        p.extend_from_slice(&self.steer.to_be_bytes());
+        p.push(u8::from(self.estop));
+        if let Some(gear) = self.gear {
+            p.push(gear as u8);
+        }
         p
     }
 }
@@ -169,6 +190,7 @@ struct Wire {
     brake: Option<f32>,
     steer: Option<f32>,
     estop: Option<bool>,
+    gear: Option<String>,
 }
 
 /// Per-connection authentication state.
@@ -220,21 +242,29 @@ impl Session {
             .ok_or(Rejected::Invalid)?;
         let request = match data_id {
             DATA_ID_DRIVE => {
-                let command = match (wire.throttle, wire.brake, wire.steer, wire.estop) {
+                let mut command = match (wire.throttle, wire.brake, wire.steer, wire.estop) {
                     (Some(t), Some(b), Some(s), Some(e)) => DriveCommand::new(t, b, s, e),
                     _ => None,
                 }
                 .ok_or(Rejected::Invalid)?;
+                if let Some(gear) = wire.gear.as_deref() {
+                    command = command.with_gear(match gear {
+                        "N" => Gear::N,
+                        "D" => Gear::D,
+                        "R" => Gear::R,
+                        _ => return Err(Rejected::Invalid),
+                    });
+                }
                 Request::Drive(command)
             }
             DATA_ID_CLAIM => Request::Claim,
             _ => Request::Release,
         };
-        let payload: &[u8] = match &request {
-            Request::Drive(command) => &command.payload(),
-            _ => &[],
+        let payload = match &request {
+            Request::Drive(command) => command.payload(),
+            _ => Vec::new(),
         };
-        frame_mac_verify(&self.key, data_id, seq, payload, &tag).map_err(|_| Rejected::BadTag)?;
+        frame_mac_verify(&self.key, data_id, seq, &payload, &tag).map_err(|_| Rejected::BadTag)?;
         if !self.freshness.accept(seq) {
             return Err(Rejected::Stale);
         }

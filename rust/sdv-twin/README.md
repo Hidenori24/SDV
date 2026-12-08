@@ -155,7 +155,7 @@ PC → Pi:
 - `session_key = HMAC-SHA256(鍵, "sdv-twin/1 control" || nonce)`
 - `tag = sdv-sec の frame_mac(session_key, data_id, seq, payload)` = `HMAC-SHA256(session_key, data_id (u16 BE) || seq (u32 BE) || payload)` の先頭 8 バイト
 - `drive` の `steer` も**左が +**（モデルの符号。画面のスライダーの値を反転して送る）
-- `data_id`: `claim` 0x5401、`drive` 0x5402、`release` 0x5403。`payload`: `drive` は throttle・brake・steer（f32 BE）と estop（u8）の 13 バイト、ほかは空
+- `data_id`: `claim` 0x5401、`drive` 0x5402、`release` 0x5403。`payload`: `drive` は throttle・brake・steer（f32 BE）と estop（u8）の 13 バイト、ほかは空。`drive` に `"gear"`（`"N"` / `"D"` / `"R"`、ADR-0007）を付けるときは、その後ろにギアの 1 バイト（0 N・1 D・2 R）を足して 14 バイト。付けないときは D（ギアのない古い画面と同じ）
 - `seq` は接続ごとに 1 から増やす（3 種類で共通の 1 本）。Pi は、前に受け入れた値より大きいものだけ受け入れる。**MAC を確かめてから**数を進める
 - 既知の値（テストベクタ）: [`tests/vectors/control_mac.json`](tests/vectors/control_mac.json)（Python の `hmac` で作成。Rust のテストが同じ値になることを確かめる。画面の WebCrypto も同じ値で確かめる）
 

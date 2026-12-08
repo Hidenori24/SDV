@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
+use sdv_core::model::Gear;
 use sdv_sec::frame_mac;
 use sdv_twin::control::{
     decode_hex, encode_hex, Control, ControlKey, DriveCommand, DATA_ID_CLAIM, DATA_ID_DRIVE,
@@ -64,6 +65,7 @@ impl Relay {
             session: [0; 32],
             seq: 0,
             hello: Value::Null,
+            gear: None,
         };
         let hello = browser.next_of("hello");
         let nonce: [u8; NONCE_LEN] = decode_hex(hello["control"]["nonce"].as_str().unwrap())
@@ -90,6 +92,8 @@ struct Browser {
     session: [u8; 32],
     seq: u32,
     hello: Value,
+    /// Sent with every drive request when set (ADR-0007); `None` is a page from before the gear.
+    gear: Option<Gear>,
 }
 
 impl Browser {
@@ -120,13 +124,14 @@ impl Browser {
     }
 
     fn drive_message(&mut self, throttle: f32, brake: f32, steer: f32, estop: bool) -> Value {
-        let command = DriveCommand::new(throttle, brake, steer, estop).unwrap();
-        self.signed(
-            "drive",
-            DATA_ID_DRIVE,
-            &command.payload(),
-            json!({"throttle": throttle, "brake": brake, "steer": steer, "estop": estop}),
-        )
+        let mut command = DriveCommand::new(throttle, brake, steer, estop).unwrap();
+        let mut fields =
+            json!({"throttle": throttle, "brake": brake, "steer": steer, "estop": estop});
+        if let Some(gear) = self.gear {
+            command = command.with_gear(gear);
+            fields["gear"] = json!(gear);
+        }
+        self.signed("drive", DATA_ID_DRIVE, &command.payload(), fields)
     }
 
     fn drive(&mut self, throttle: f32, brake: f32, steer: f32, estop: bool) {
@@ -216,15 +221,22 @@ fn known_answer_vectors_match_the_python_reference() {
     assert_eq!(encode_hex(&session), vectors["session_key"]);
     for m in vectors["messages"].as_array().unwrap() {
         let payload = match m["type"].as_str().unwrap() {
-            "drive" => DriveCommand::new(
-                m["throttle"].as_f64().unwrap() as f32,
-                m["brake"].as_f64().unwrap() as f32,
-                m["steer"].as_f64().unwrap() as f32,
-                m["estop"].as_bool().unwrap(),
-            )
-            .unwrap()
-            .payload()
-            .to_vec(),
+            "drive" => {
+                let command = DriveCommand::new(
+                    m["throttle"].as_f64().unwrap() as f32,
+                    m["brake"].as_f64().unwrap() as f32,
+                    m["steer"].as_f64().unwrap() as f32,
+                    m["estop"].as_bool().unwrap(),
+                )
+                .unwrap();
+                match m["gear"].as_str() {
+                    Some("N") => command.with_gear(Gear::N),
+                    Some("D") => command.with_gear(Gear::D),
+                    Some("R") => command.with_gear(Gear::R),
+                    _ => command,
+                }
+                .payload()
+            }
             _ => Vec::new(),
         };
         assert_eq!(encode_hex(&payload), m["payload"], "{m}");
@@ -279,6 +291,36 @@ fn a_browser_with_the_key_drives_the_pi_simulation_and_release_stops_it() {
     let stopped = b.state_until("an E-stop after release", |m| m["safety"]["estop"] == true);
     assert!(stopped.get("control").is_none());
     assert_eq!(stopped["input"]["throttle"], 0.0);
+}
+
+#[test]
+fn reverse_drives_the_pi_simulation_backwards_and_a_gear_outside_n_d_r_is_refused() {
+    let relay = Relay::start();
+    let mut b = relay.browser(KEY);
+    b.next_of("control_status");
+    b.claim();
+    b.next_of("control_status");
+    b.gear = Some(Gear::R);
+    let last = b.drive_for(Duration::from_millis(1500), 0.6, 0.0);
+    assert_eq!(last["input"]["gear"], "R");
+    assert!(
+        last["state"]["v"].as_f64().unwrap() < -0.5,
+        "the car reverses: {last}"
+    );
+
+    // A correct MAC over a gear byte the relay does not know (3): refused before it is used.
+    b.seq += 1;
+    let mut payload = DriveCommand::new(0.1, 0.0, 0.0, false)
+        .unwrap()
+        .with_gear(Gear::R)
+        .payload();
+    *payload.last_mut().unwrap() = 3;
+    let tag = frame_mac(&b.session, DATA_ID_DRIVE, b.seq, &payload);
+    b.send(
+        json!({"type": "drive", "seq": b.seq, "tag": encode_hex(&tag),
+                  "throttle": 0.1, "brake": 0.0, "steer": 0.0, "estop": false, "gear": "P"}),
+    );
+    assert_eq!(b.next_of("control_error")["reason"], "invalid");
 }
 
 #[test]
