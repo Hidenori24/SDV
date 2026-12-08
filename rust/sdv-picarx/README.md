@@ -378,3 +378,41 @@ SDV_DEMO_VARIANT=1.1 cargo build --release --manifest-path rust/sdv-picarx/Cargo
 
 The greeting moves only the steering, to the Config `steering.max_steer_angle_rad`, 300 ms per position. It is the one exception to the trial-mode output suppression (`SDV_TRIAL_SLOT`): drive stays zero, and the greeting is skipped while E-stop is requested or the input does not report a stationary car.
 
+
+## Speed over the ground (`speed`, `linux_ultrasonic`, #161)
+
+The PiCar-X has no wheel encoder. `speed::SpeedEstimator` combines two sources and always says which
+one it used (`SpeedSource::Measured` / `Predicted`):
+
+- **Prediction** from the commanded throttle: a first-order lag towards `max_speed_mps * throttle`.
+  It cannot know whether the car really moves (with the tyres off the ground it predicts motion).
+- **Measurement** from the front ultrasonic sensor: while the car drives straight at something within
+  0.03–2 m, the distance falls at its speed over the ground. A parabola (a line with fewer samples)
+  fitted to the last 0.5 s of distances gives the closing speed at the newest sample. When a fresh
+  measurement exists it dominates (weight 0.8) and pulls the prediction along, so the prediction does
+  not drift.
+
+Not measured, so reported as predicted: steering beyond ±0.25 (the distance also changes by turning),
+nothing within 2 m ahead, a jump of more than 15 cm between readings (another object), and any
+measurement older than 0.3 s. A moving obstacle ahead is not detected and would be misread.
+
+`measured_stationary(now, threshold)` is `Some(true/false)` only from a fresh measurement: with the
+tyres off the ground the distance does not change, so a spinning motor is correctly reported as a car
+standing still. `None` means nothing is known.
+
+`linux_ultrasonic::LinuxUltrasonic` drives an HC-SR04-style sensor on two GPIO lines (trigger output,
+echo input). The echo width is timed by the kernel's edge-event timestamps, so the reading does not
+depend on this process's scheduling. On SunFounder's Robot HAT the sensor is on **D2 (trigger) and D3
+(echo)**; their offsets on the Pi 5 header chip are to be checked on the car:
+
+```sh
+sdv-picarx-ultrasonic --trigger 27 --echo 22            # 10 readings/s; move a hand in front of it
+```
+
+`no echo on line …` means wrong lines, cable or power. The tool requests only those two lines.
+
+Tests: `src/speed.rs` (regression, stale, turning, jumps, the tyres-off case), `src/linux_ultrasonic.rs`
+(echo edges to distance), and `tests/speed_estimator_sim.rs`, which drives `sdv-core`'s vehicle model at
+a wall with a simulated sensor (±1 cm noise) and an estimator whose own model is deliberately wrong:
+mean error 0.04 m/s, at most 0.15 m/s away from abrupt throttle changes, and up to 0.3 m/s in the 0.4 s
+after the throttle is cut (no fit over past samples follows such a kink at once).
