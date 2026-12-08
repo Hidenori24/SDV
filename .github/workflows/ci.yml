@@ -96,6 +96,13 @@ jobs:
             cargo clippy --manifest-path rust/$crate/Cargo.toml --all-targets
           done
           cargo clippy --manifest-path rust/sdv-core/Cargo.toml --all-targets --features fota-simulator
+      - name: Shared Model test vectors are up to date with their generator (#183)
+        run: |
+          python3 -I tools/vectors/gen_model_vectors.py
+          git diff --exit-code tests/vectors/model.json || {
+            echo "::error::tests/vectors/model.json differs from tools/vectors/gen_model_vectors.py: regenerate it (see CONTRIBUTING.md)"
+            exit 1
+          }
 
   sec-tests:
     name: sec-tests
