@@ -33,6 +33,16 @@ const status = () => [...messages].reverse().find((m) => m.type === "status");
 
 check("the car is connected", !!(await waitFor((m) => m.type === "car" && m.connected, 5000)));
 check("the car reports its status", !!(await waitFor((m) => m.type === "status", 5000)));
+const keys = messages.find((m) => m.type === "keys");
+const carKeys = status()?.keys;
+check("the PC and the car report the same key fingerprints (#232)",
+  !!keys && !!carKeys && keys.server.mac === carKeys.mac && keys.server.config_public === carKeys.config_public
+    && carKeys.fota_trusted.includes(keys.server.fota_trusted[0]),
+  JSON.stringify({ server: keys?.server, car: carKeys }));
+
+const diagnosed = await waitFor((m) => m.type === "status" && m.diagnostics, 8000);
+check("the car reports its diagnostics (#233)", !!diagnosed && Array.isArray(diagnosed.diagnostics.socket_dir_entries),
+  JSON.stringify(diagnosed?.diagnostics));
 
 // driving: held for 300 ms, then let go
 for (let i = 0; i < 6; i++) { send({ op: "drive", throttle: 0.3, steer: 0.2, estop: false }); await sleep(50); }

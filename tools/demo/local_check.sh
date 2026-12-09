@@ -83,7 +83,8 @@ agent.update(server_ws="ws://127.0.0.1:18090/", mac_key_file=f"{w}/mac.key", inp
              fota_state_root=f"{w}/state", health_program="/bin/true",
              health_socket=f"{w}/health.sock", core_config=f"{w}/core.json",
              vehicle_config=f"{w}/vehicle.json", max_forward_power_ceiling=0.6,
-             calibration_file=f"{w}/picarx-calib.json")
+             calibration_file=f"{w}/picarx-calib.json",
+             fota_trusted_keys=f"{w}/trusted-keys")
 json.dump(agent, open(f"{w}/agent.json", "w"))
 PY
 python3 - "$W" "$FOTA" "$PUBLIC_KEY" <<'PY'

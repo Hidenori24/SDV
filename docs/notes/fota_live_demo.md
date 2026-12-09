@@ -122,6 +122,8 @@ tools/demo/local_check.sh
 
 ## うまくいかないとき
 
+画面がつながらない（車のエージェントが止まっている、PC に届かない）ときは、Pi で `tools/pi/doctor.sh` を打ちます。データ領域・サービスと最後のエラー・ソケットの置き場・鍵の指紋・PC に届くか・車両の設定・イメージを順に確かめ、✗ の行に直し方を出します（何も変えません）。
+
 | 症状 | 見るところ |
 |---|---|
 | 画面が「サーバ: 未接続」 | PC で `sdv-demo-server` が動いているか。開いたアドレスが `http://<PC>:8080/` か（https では、つながりません） |
@@ -132,6 +134,8 @@ tools/demo/local_check.sh
 | 較正が「確定（ただし … には書けません）」 | 車には効いているが、Pi の較正ファイルに書けなかった。`/etc/sdv-demo/agent.json` の `calibration_file` がそのファイルか（`fota_provision.sh` を打ち直すと入る）。そのままだと、次に `fota_provision.sh` を打ったとき前の較正に戻る |
 | 「署名できません: … がありません」 | PC の `demo-images/` にイメージが無い。Pi の `~/sdv-demo-images/sdv-picarx-*` を `scp` で持ってくる |
 | 「パッケージを取れません: curl failed: exit status: 7」 | `demo-server.json` の `public_base_url` が `localhost` など。Pi から見た PC の IP にして、サーバを起動し直す（起動時にも注意が出る） |
+| 車が動かない、更新が進まない | まず画面の「6. 車の診断」。launcher が active か、車両アプリが READY か、データ領域がマウントされているか、`/run/sdv-picarx` の持ち主が `sdv-app` か。launcher が止まっていれば、ログの最後の行が理由 |
+| 画面の「5. 鍵」に ✗ がある | その行の鍵が PC と車で違う。✗ の行の操作は車が拒否する（MAC → 運転と指示が BadMac、署名 → Config・出力の上限・FW の更新が「署名が合いません」）。台の上なら、両方で `--dummy-keys` にするのが早い |
 | 「指示を拒否しました（BadMac）」 | Pi の `/etc/sdv-demo/mac.key` と PC の `demo-keys/mac.key` が違う（`sdv-demo-server` を動かしたフォルダの `demo-keys/` が使われる）。両方で `sha256sum` を比べ、違えば PC の値を Pi に書いて `sudo systemctl restart sdv-car-agent` |
 | `sdv-fota-launcher` が `chown ... Operation not permitted` で起動しない、または `cannot bind vehicle health socket: Permission denied` をくり返す | 古い `sdv-fota-launcher.service`。`git pull` して `fota_provision.sh` を打ち直す（`/run/sdv-picarx` を tmpfiles で作る版） |
 | 再起動のあと「/var/lib/sdv-fota is not mounted」 | ファイルをループデバイスにする形で、つなぎ直しのユニットが無い。`git pull` して `fota_provision.sh` を打ち直す（`sdv-fota-loop.service` が入る） |

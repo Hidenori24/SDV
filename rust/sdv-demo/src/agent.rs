@@ -5,7 +5,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use crate::protocol::{from_hex, CarEvent, Step};
+use crate::protocol::{from_hex, CarEvent, Diagnostics, Step};
 
 /// Everything the update steps do outside this process.
 pub trait System {
@@ -106,6 +106,80 @@ fn restart(system: &mut dyn System, settings: &UpdateSettings) -> io::Result<(i3
         "systemctl",
         &["restart".into(), settings.launcher_service.clone()],
     )
+}
+
+/// Log lines systemd writes on every restart; they would push the reason off the screen.
+const ROUTINE_LOG: [&str; 6] = [
+    "Scheduled restart job",
+    "Starting ",
+    "Started ",
+    "Stopped ",
+    "Deactivated successfully",
+    "Consumed ",
+];
+const LOG_LINES: usize = 6;
+const LOG_LINE_CHARS: usize = 200;
+
+/// Look at the launcher, the vehicle host and their directories with the system's own tools (#233).
+/// Every check is independent: one that cannot run leaves only its own field empty.
+pub fn diagnostics(system: &mut dyn System, settings: &UpdateSettings) -> Diagnostics {
+    let mut run = |program: &str, args: &[&str]| {
+        let args: Vec<String> = args.iter().map(|arg| (*arg).to_owned()).collect();
+        system.run(program, &args).ok()
+    };
+    let unit = settings.launcher_service.as_str();
+    let first_line = |text: &str| text.lines().next().unwrap_or("").trim().to_owned();
+    // `is-active` exits non-zero for every state but active; its output is the state either way.
+    let launcher = run("systemctl", &["is-active", unit])
+        .map(|(_, text)| first_line(&text))
+        .filter(|state| !state.is_empty());
+    let launcher_restarts = run("systemctl", &["show", "-p", "NRestarts", "--value", unit])
+        .filter(|(code, _)| *code == 0)
+        .and_then(|(_, text)| first_line(&text).parse().ok());
+    let launcher_log = run(
+        "journalctl",
+        &["-u", unit, "-n", "40", "--no-pager", "-o", "cat"],
+    )
+    .filter(|(code, _)| *code == 0)
+    .map(|(_, text)| {
+        let lines: Vec<String> = text
+            .lines()
+            .map(str::trim)
+            .filter(|line| !line.is_empty() && !ROUTINE_LOG.iter().any(|r| line.contains(r)))
+            .map(|line| line.chars().take(LOG_LINE_CHARS).collect())
+            .collect();
+        lines[lines.len().saturating_sub(LOG_LINES)..].to_vec()
+    })
+    .unwrap_or_default();
+    let health_socket = settings.health_socket.display().to_string();
+    let vehicle_ready =
+        run(&settings.health_program, &["--socket", &health_socket]).map(|(code, _)| code == 0);
+    let root = settings.fota_state_root.display().to_string();
+    let data_volume = run("findmnt", &["-n", "-o", "SOURCE", "--mountpoint", &root])
+        .filter(|(code, _)| *code == 0)
+        .map(|(_, text)| first_line(&text))
+        .filter(|source| !source.is_empty());
+    let socket_dir = settings
+        .health_socket
+        .parent()
+        .map(|dir| dir.display().to_string())
+        .unwrap_or_default();
+    let socket_dir_owner = run("stat", &["-c", "%U", &socket_dir])
+        .filter(|(code, _)| *code == 0)
+        .map(|(_, text)| first_line(&text));
+    let socket_dir_entries = run("ls", &["-A", &socket_dir])
+        .filter(|(code, _)| *code == 0)
+        .map(|(_, text)| text.split_whitespace().map(str::to_owned).collect())
+        .unwrap_or_default();
+    Diagnostics {
+        launcher,
+        launcher_restarts,
+        launcher_log,
+        vehicle_ready,
+        data_volume,
+        socket_dir_owner,
+        socket_dir_entries,
+    }
 }
 
 pub fn fota_status(
@@ -647,6 +721,83 @@ mod tests {
             calibration_file: Some("/home/pi/picarx-calib.json".into()),
             max_forward_power_ceiling: 0.6,
         }
+    }
+
+    #[test]
+    fn diagnostics_show_a_failing_launcher_and_its_reason() {
+        // 2026-12-08 on the Pi: the launcher kept restarting because the app could not bind its
+        // health socket in a directory systemd had handed back to root.
+        let mut system = FakeSystem::default();
+        system.replies = VecDeque::from([
+            (3, "activating\n".into()),
+            (0, "17\n".into()),
+            (
+                0,
+                "Scheduled restart job, restart counter is at 17.\n\
+                 Starting sdv-fota-launcher.service - SDV A/B application slot launcher...\n\
+                 sdv-picarx: cannot bind vehicle health socket: Permission denied (os error 13)\n\
+                 Main process exited, code=exited, status=1/FAILURE\n"
+                    .into(),
+            ),
+            (0, "/dev/loop0\n".into()),
+            (0, "root\n".into()),
+            (0, "".into()),
+        ]);
+        system.health_ok = VecDeque::from([false]);
+        let found = diagnostics(&mut system, &settings());
+        assert_eq!(found.launcher.as_deref(), Some("activating"));
+        assert_eq!(found.launcher_restarts, Some(17));
+        assert_eq!(
+            found.launcher_log,
+            vec![
+                "sdv-picarx: cannot bind vehicle health socket: Permission denied (os error 13)",
+                "Main process exited, code=exited, status=1/FAILURE",
+            ]
+        );
+        assert_eq!(found.vehicle_ready, Some(false));
+        assert_eq!(found.data_volume.as_deref(), Some("/dev/loop0"));
+        assert_eq!(found.socket_dir_owner.as_deref(), Some("root"));
+        assert!(found.socket_dir_entries.is_empty());
+        assert_eq!(
+            system.calls,
+            vec![
+                "systemctl is-active sdv-fota-launcher.service",
+                "systemctl show -p NRestarts --value sdv-fota-launcher.service",
+                "journalctl -u sdv-fota-launcher.service -n 40 --no-pager -o cat",
+                "sdv-picarx-health --socket /run/sdv-picarx/health.sock",
+                "findmnt -n -o SOURCE --mountpoint /var/lib/sdv-fota",
+                "stat -c %U /run/sdv-picarx",
+                "ls -A /run/sdv-picarx",
+            ]
+        );
+    }
+
+    #[test]
+    fn diagnostics_of_a_healthy_car_and_of_checks_that_fail() {
+        let mut system = FakeSystem::default();
+        system.replies = VecDeque::from([
+            (0, "active\n".into()),
+            (0, "0\n".into()),
+            (0, "a\nb\nc\nd\ne\nf\ng\nh\n".into()),
+            (1, "".into()), // findmnt: nothing mounted
+            (1, "stat: cannot statx\n".into()),
+            (0, "candidates\nhealth.sock\ninput.sock\nworkers\n".into()),
+        ]);
+        system.health_ok = VecDeque::from([true]);
+        let found = diagnostics(&mut system, &settings());
+        assert_eq!(found.launcher.as_deref(), Some("active"));
+        assert_eq!(
+            found.launcher_log,
+            vec!["c", "d", "e", "f", "g", "h"],
+            "the last lines only"
+        );
+        assert_eq!(found.vehicle_ready, Some(true));
+        assert_eq!(found.data_volume, None);
+        assert_eq!(found.socket_dir_owner, None);
+        assert_eq!(
+            found.socket_dir_entries,
+            vec!["candidates", "health.sock", "input.sock", "workers"]
+        );
     }
 
     const VEHICLE: &str =

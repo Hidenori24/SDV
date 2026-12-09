@@ -55,8 +55,87 @@ function onMessage(m) {
       addStep(m.step, m.detail);
       if (m.step === "committed" || m.step === "rolled_back") calibrationEdited = false; // show the car's values again
       break;
+    case "keys": serverKeys = m.server ?? null; dummyKeys = m.dummy ?? null; break;
   }
+  if (m.type === "status" || m.type === "keys") {
+    if (m.type === "status") carKeys = m.keys ?? null;
+    renderKeys();
+  }
+  if (m.type === "status") renderDiagnostics(m.diagnostics ?? null);
   render();
+}
+
+// ---------------------------------------------------------------- keys (#232)
+let serverKeys = null, carKeys = null, dummyKeys = null;
+
+function keyLabel(fingerprint, dummy) {
+  if (!fingerprint) return "なし";
+  return fingerprint === dummy ? `${fingerprint}（ダミー）` : fingerprint;
+}
+
+function renderKeys() {
+  const rows = [
+    ["Mac", serverKeys?.mac, carKeys ? [carKeys.mac] : null, dummyKeys?.mac],
+    ["Config", serverKeys?.config_public, carKeys ? [carKeys.config_public] : null, dummyKeys?.config_public],
+    ["Fota", serverKeys?.fota_trusted?.[0], carKeys ? (carKeys.fota_trusted ?? []) : null, dummyKeys?.config_public],
+  ];
+  let mismatch = false;
+  for (const [name, pc, car, dummy] of rows) {
+    $(`key${name}Pc`).textContent = serverKeys ? keyLabel(pc, dummy) : "—";
+    $(`key${name}Car`).textContent = car === null ? "—" : car.length ? car.map((fp) => keyLabel(fp, dummy)).join(", ") : "なし";
+    const cell = $(`key${name}Ok`);
+    if (!serverKeys || car === null) { cell.textContent = "—"; cell.className = ""; continue; }
+    const same = !!pc && car.includes(pc);
+    mismatch ||= !same;
+    cell.textContent = same ? "✓ 同じ" : "✗ 違う";
+    cell.className = same ? "ok" : "bad";
+  }
+  const usesDummy = [serverKeys?.mac, carKeys?.mac].includes(dummyKeys?.mac) && !!dummyKeys;
+  const messages = [];
+  if (mismatch) messages.push("PC と車で鍵が違います。台の上で試すだけなら、PC で server_setup.sh --dummy-keys、Pi で fota_provision.sh --dummy-keys にすると、両方が同じ鍵になります。");
+  else if (!carKeys && carConnected) messages.push("車が鍵の指紋を送ってきません（古い車のエージェント）。");
+  if (usesDummy) messages.push("ダミーの鍵（リポジトリに載っていて、だれでも使える鍵）です。タイヤを浮かせた台の上だけで使ってください。");
+  $("keyMsg").textContent = messages.join("\n");
+  $("keyMsg").className = "msg" + (mismatch ? " err" : "");
+}
+
+// ---------------------------------------------------------------- car diagnostics (#233)
+function diagCell(id, text, ok) {
+  const cell = $(id);
+  cell.textContent = text;
+  cell.className = ok === null ? "" : ok ? "ok" : "bad";
+}
+
+function renderDiagnostics(d) {
+  if (!d) {
+    for (const id of ["diagLauncher", "diagVehicle", "diagVolume", "diagSockets"]) diagCell(id, "—", null);
+    $("diagMsg").textContent = carConnected ? "車が診断を送ってきません（古い車のエージェント）。" : "";
+    $("diagLog").hidden = true;
+    return;
+  }
+  const hints = [];
+  const launcherOk = d.launcher === "active";
+  const restarts = typeof d.launcher_restarts === "number" && d.launcher_restarts > 0 ? `（再起動 ${d.launcher_restarts} 回）` : "";
+  diagCell("diagLauncher", d.launcher ? `${d.launcher}${restarts}` : "不明", d.launcher ? launcherOk : null);
+  if (d.launcher && !launcherOk) hints.push("launcher が動いていません。下のログに理由が出ています。");
+
+  diagCell("diagVehicle", d.vehicle_ready === true ? "READY" : d.vehicle_ready === false ? "応答なし（NOT READY）" : "不明", d.vehicle_ready ?? null);
+
+  diagCell("diagVolume", d.data_volume ? `マウント済み（${d.data_volume}）` : "マウントされていません", !!d.data_volume);
+  if (!d.data_volume) hints.push("/var/lib/sdv-fota がマウントされていません。再起動のあとなら、git pull して fota_provision.sh を打ち直すと、つなぎ直しのユニット（sdv-fota-loop）が入ります。");
+
+  const entries = d.socket_dir_entries ?? [];
+  const sockets = ["health.sock", "input.sock"].filter((name) => entries.includes(name));
+  const ownerOk = d.socket_dir_owner === "sdv-app";
+  const owner = d.socket_dir_owner ? `持ち主 ${d.socket_dir_owner}` : "フォルダが無い";
+  diagCell("diagSockets", `${owner}、${sockets.length ? sockets.join("・") : "ソケットなし"}`, d.socket_dir_owner ? ownerOk && sockets.length === 2 : false);
+  if (d.socket_dir_owner && !ownerOk) hints.push(`/run/sdv-picarx の持ち主が ${d.socket_dir_owner} です（sdv-app のはず）。git pull して fota_provision.sh を打ち直すと直ります。`);
+
+  $("diagMsg").textContent = hints.join("\n");
+  $("diagMsg").className = "msg" + (hints.length ? " err" : "");
+  const log = d.launcher_log ?? [];
+  $("diagLog").textContent = log.join("\n");
+  $("diagLog").hidden = log.length === 0 || launcherOk && d.vehicle_ready === true;
 }
 
 function addStep(step, detail) {

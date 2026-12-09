@@ -19,6 +19,8 @@ button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid va
 .fw{display:grid;grid-template-columns:1fr 1fr;gap:10px}.fw button{text-align:left}.fw button small{display:block;color:var(--sub);font-size:12px}.fw button.warnbtn{border-style:dashed}
 #timeline{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:6px}#timeline li{border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px}#timeline li b{margin-right:6px}#timeline li.committed,#timeline li.healthy{border-color:var(--ok);background:var(--ok-soft)}#timeline li.rolled_back,#timeline li.trial{border-color:var(--warn);background:var(--warn-soft)}#timeline li.rejected{border-color:var(--bad);background:var(--bad-soft)}
 input[type=number]{font:inherit;width:90px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}select{font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}.msg{font-size:13px;min-height:20px;white-space:pre-wrap;margin-top:8px}.msg.err{color:var(--bad)}.notice{background:var(--warn-soft);border-radius:9px;padding:8px 12px;font-size:13px;margin-top:10px;min-height:0}.notice:empty{display:none}
+table.keys{width:100%;border-collapse:collapse;font-size:13px}table.keys th,table.keys td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left}table.keys td{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}table.keys td.ok{color:var(--ok);font-family:inherit}table.keys td.bad{color:var(--bad);font-family:inherit;font-weight:700}
+table.diag td{font-family:inherit}pre.log{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;margin:8px 0 0;white-space:pre-wrap;word-break:break-all;max-height:160px;overflow:auto}
 label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-size:13px;width:220px;padding:4px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink)}
 @media(max-width:780px){.grid{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}}
 </style>
@@ -112,6 +114,37 @@ label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-si
       <p class="sub">取得 → 検査 → 書き込み → 再起動 → 試験起動 → 合格 → 確定（または、元に戻す / 拒否）</p>
       <div id="notice" class="notice" role="status" aria-live="polite"></div>
       <ol id="timeline" aria-live="polite"></ol>
+    </section>
+  </div>
+
+  <div class="grid">
+    <section class="card">
+      <h2>5. 鍵（PC と車で同じか）</h2>
+      <p class="sub">鍵そのものではなく、指紋（ハッシュの先頭 8 桁）です。違う行があると、その操作を車が拒否します。</p>
+      <table class="keys">
+        <thead><tr><th></th><th>PC</th><th>車</th><th></th></tr></thead>
+        <tbody>
+          <tr><th>MAC（運転・指示）</th><td id="keyMacPc">—</td><td id="keyMacCar">—</td><td id="keyMacOk">—</td></tr>
+          <tr><th>署名（Config・出力の上限）</th><td id="keyConfigPc">—</td><td id="keyConfigCar">—</td><td id="keyConfigOk">—</td></tr>
+          <tr><th>署名（FW の更新）</th><td id="keyFotaPc">—</td><td id="keyFotaCar">—</td><td id="keyFotaOk">—</td></tr>
+        </tbody>
+      </table>
+      <div id="keyMsg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <h2>6. 車の診断</h2>
+      <p class="sub">車のエージェントが、数秒ごとに自分の下のサービスを見て送ってきます。車が動かないときは、まずここを見ます。</p>
+      <table class="keys diag">
+        <tbody>
+          <tr><th>launcher</th><td id="diagLauncher">—</td></tr>
+          <tr><th>車両アプリ</th><td id="diagVehicle">—</td></tr>
+          <tr><th>データ領域</th><td id="diagVolume">—</td></tr>
+          <tr><th>ソケットの置き場</th><td id="diagSockets">—</td></tr>
+        </tbody>
+      </table>
+      <div id="diagMsg" class="msg"></div>
+      <pre id="diagLog" class="log" hidden></pre>
     </section>
   </div>
 </main>

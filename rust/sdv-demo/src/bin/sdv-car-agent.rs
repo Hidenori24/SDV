@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sdv_demo::agent::{self, InputSender, System, UpdateSettings};
-use sdv_demo::protocol::{self, CarCommand, CarEvent, Envelope};
+use sdv_demo::protocol::{self, CarCommand, CarEvent, Diagnostics, Envelope, KeyFingerprints};
 use sdv_demo::relay::{input_packet, monotonic_ns, DriveRelay};
 use sdv_picarx::linux_ultrasonic::LinuxUltrasonic;
 use serde::Deserialize;
@@ -29,6 +29,7 @@ const DEADMAN: Duration = Duration::from_millis(300);
 const INPUT_PERIOD: Duration = Duration::from_millis(20);
 const STATUS_PERIOD: Duration = Duration::from_millis(500);
 const FOTA_STATUS_PERIOD: Duration = Duration::from_secs(5);
+const DIAGNOSTICS_PERIOD: Duration = Duration::from_secs(3);
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -60,6 +61,13 @@ struct AgentConfig {
     /// The front ultrasonic sensor (#161). Without it, the speed is predicted from the commands only.
     #[serde(default)]
     ultrasonic: Option<UltrasonicConfig>,
+    /// sdv-fota's trust store, read only to show its keys' fingerprints on the screen (#232).
+    #[serde(default = "default_trusted_keys")]
+    fota_trusted_keys: PathBuf,
+}
+
+fn default_trusted_keys() -> PathBuf {
+    PathBuf::from("/etc/sdv-fota/trusted-keys")
 }
 
 #[derive(Deserialize)]
@@ -94,6 +102,11 @@ struct Shared {
     max_forward_power: Option<f32>,
     max_forward_power_ceiling: f32,
     calibration: Option<serde_json::Value>,
+    /// Fingerprints of the keys this agent uses, for the screen (#232). Read once at start:
+    /// fota_provision.sh restarts the agent when it changes them.
+    keys: KeyFingerprints,
+    /// The latest look at the services under the agent (#233), refreshed by its own thread.
+    diagnostics: Option<Diagnostics>,
 }
 
 struct RealSystem;
@@ -199,8 +212,18 @@ fn run() -> Result<(), String> {
         max_forward_power: agent::read_drive_power(&mut RealSystem, &settings),
         max_forward_power_ceiling: settings.max_forward_power_ceiling,
         calibration: agent::read_calibration(&mut RealSystem, &settings),
+        keys: KeyFingerprints {
+            mac: protocol::fingerprint(&key),
+            config_public: protocol::fingerprint(&public_key),
+            // Unreadable (not provisioned yet): shown as no trusted key.
+            fota_trusted: std::fs::read_to_string(&config.fota_trusted_keys)
+                .map(|text| protocol::trusted_key_fingerprints(&text))
+                .unwrap_or_default(),
+        },
+        diagnostics: None,
     }));
     spawn_input_loop(Arc::clone(&shared), &config.input_socket)?;
+    spawn_diagnostics_loop(Arc::clone(&shared), Arc::clone(&settings));
     match config.ultrasonic.take() {
         Some(ultrasonic) => spawn_ultrasonic_loop(Arc::clone(&shared), ultrasonic),
         None => eprintln!("sdv-car-agent: no ultrasonic sensor configured; the speed is predicted from the commands only"),
@@ -296,7 +319,22 @@ fn status_event(state: &Shared) -> CarEvent {
         speed_source: Some(state.relay.speed_estimate().source.name().into()),
         range_m: state.relay.speed_estimate().range_m,
         calibration: state.calibration.clone(),
+        keys: Some(state.keys.clone()),
+        diagnostics: state.diagnostics.clone(),
     }
+}
+
+/// Look at the launcher and the vehicle host every few seconds (#233), off the connection's thread:
+/// journalctl and the health check can take a moment, and driving must not wait for them.
+fn spawn_diagnostics_loop(shared: Arc<Mutex<Shared>>, settings: Arc<UpdateSettings>) {
+    thread::spawn(move || loop {
+        let found = agent::diagnostics(&mut RealSystem, &settings);
+        match shared.lock() {
+            Ok(mut state) => state.diagnostics = Some(found),
+            Err(_) => return,
+        }
+        thread::sleep(DIAGNOSTICS_PERIOD);
+    });
 }
 
 /// Read the front ultrasonic sensor and hand every reading to the relay. A sensor that cannot be
