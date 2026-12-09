@@ -15,6 +15,7 @@ header,main{max-width:1080px;margin:auto;padding:14px 16px}header{display:flex;f
 .metrics{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}.metric{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:8px 10px}.metric span{display:block;color:var(--sub);font-size:12px}.metric strong{font-size:17px;font-variant-numeric:tabular-nums}
 #pad{position:relative;height:260px;border-radius:14px;border:2px dashed var(--line);background:var(--bg);touch-action:none;user-select:none;cursor:grab}#pad.active{border-color:var(--accent);background:var(--accent-soft)}#pad .hint{position:absolute;inset:0;display:grid;place-items:center;color:var(--sub);font-size:14px;text-align:center;pointer-events:none}#knob{position:absolute;width:44px;height:44px;margin:-22px 0 0 -22px;border-radius:50%;background:var(--accent);opacity:.85;left:50%;top:85%;pointer-events:none}
 .row{display:flex;gap:10px;flex-wrap:wrap;align-items:center;margin-top:10px}
+.gears{display:inline-flex;border:1px solid var(--line);border-radius:9px;overflow:hidden}.gears button{border:0;border-radius:0;min-width:52px;font-weight:700}.gears button+button{border-left:1px solid var(--line)}.gears button[aria-pressed=true]{background:var(--accent);color:#fff}
 button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:10px 14px;cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:disabled{opacity:.5;cursor:not-allowed}button.estop{background:var(--bad);color:#fff;border-color:var(--bad);font-weight:700}button.primary{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700}
 .fw{display:grid;grid-template-columns:1fr 1fr;gap:10px}.fw button{text-align:left}.fw button small{display:block;color:var(--sub);font-size:12px}.fw button.warnbtn{border-style:dashed}
 #timeline{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:6px}#timeline li{border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px}#timeline li b{margin-right:6px}#timeline li.committed,#timeline li.healthy{border-color:var(--ok);background:var(--ok-soft)}#timeline li.rolled_back,#timeline li.trial{border-color:var(--warn);background:var(--warn-soft)}#timeline li.rejected{border-color:var(--bad);background:var(--bad-soft)}
@@ -39,8 +40,16 @@ label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-si
   <div class="grid">
     <section class="card">
       <h2>1. 運転する</h2>
-      <p class="sub">パッドを押している間だけ走ります。上ほど速く（上限 0.5）、左右でステア。指を離すか、通信が 0.3 秒途絶えると止まります。更新の間は走れません。</p>
-      <div id="pad" aria-label="運転パッド"><div class="hint">押して上へ = 前進<br>左右 = ステア</div><div id="knob"></div></div>
+      <p class="sub">ギア（D = 前、R = 後ろ、N = 走らない）を選び、パッドを押している間だけ走ります。上ほど速く（上限 0.5）、左右でステア。指を離すか、通信が 0.3 秒途絶えると止まります。D と R の切り替えは、車が止まって 0.5 秒たってから入ります。E-Stop のあとは N に戻るので、選び直してください。更新の間は走れません。</p>
+      <div class="row" style="margin:0 0 10px">
+        <span class="gears" role="group" aria-label="ギア">
+          <button id="gearD" data-gear="D" aria-pressed="false">D</button>
+          <button id="gearN" data-gear="N" aria-pressed="true">N</button>
+          <button id="gearR" data-gear="R" aria-pressed="false">R</button>
+        </span>
+        <span id="gearState" class="pill">ギア: N</span>
+      </div>
+      <div id="pad" aria-label="運転パッド"><div class="hint" id="padHint">まずギアを選んでください<br>左右 = ステア</div><div id="knob"></div></div>
       <div class="row">
         <button id="estop" class="estop">E-Stop</button>
         <button id="release">E-Stop を解除</button>
@@ -51,6 +60,7 @@ label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-si
         <div class="metric"><span>前までの距離</span><strong id="range">—</strong></div>
         <div class="metric"><span>E-Stop</span><strong id="estopState">—</strong></div>
         <div class="metric"><span>更新中</span><strong id="updating">—</strong></div>
+        <div class="metric"><span>ギア（選んだ / 入っている）</span><strong id="gearNow">—</strong></div>
       </div>
     </section>
 

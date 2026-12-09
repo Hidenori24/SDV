@@ -1,5 +1,6 @@
 //! Commands to the car, events from the car, and the MAC envelope around commands.
 
+use sdv_core::model::Gear;
 use serde::{Deserialize, Serialize};
 
 /// Highest throttle the screen may request (the car's own calibration caps the real power).
@@ -14,6 +15,10 @@ pub enum CarCommand {
         throttle: f32,
         steer: f32,
         estop: bool,
+        /// Requested gear (ADR-0007). N when absent, so a screen that does not know gears cannot
+        /// make the car move.
+        #[serde(default)]
+        gear: Gear,
     },
     /// Fetch a signed FOTA package and install it.
     InstallFw {
@@ -107,6 +112,12 @@ pub enum CarEvent {
         /// The distance to whatever is ahead (m), while the sensor has a fresh reading.
         #[serde(default)]
         range_m: Option<f32>,
+        /// The gear the driver asked for, and the gear that is engaged (ADR-0007). They differ
+        /// while a change between D and R waits for the car to stand still. Absent from older cars.
+        #[serde(default)]
+        gear: Option<Gear>,
+        #[serde(default)]
+        gear_engaged: Option<Gear>,
         /// The steering and motor direction calibration the vehicle host runs with, if the car
         /// could read it (the fields of `SetCalibration`).
         #[serde(default)]
@@ -351,7 +362,35 @@ mod tests {
             throttle,
             steer,
             estop: false,
+            gear: Gear::D,
         }
+    }
+
+    #[test]
+    fn the_gear_travels_inside_the_mac_and_defaults_to_n() {
+        let mut last = 0;
+        let mut reverse = drive(0.2, 0.0);
+        if let CarCommand::Drive { gear, .. } = &mut reverse {
+            *gear = Gear::R;
+        }
+        assert_eq!(open(KEY, &mut last, &seal(KEY, 1, &reverse)), Ok(reverse));
+
+        // A body without a gear (an older screen) asks for N.
+        let body = r#"{"type":"drive","throttle":0.2,"steer":0.0,"estop":false}"#;
+        let envelope = Envelope {
+            counter: 2,
+            body: body.into(),
+            mac_hex: to_hex(&mac(KEY, 2, body)),
+        };
+        assert!(matches!(
+            open(KEY, &mut last, &envelope),
+            Ok(CarCommand::Drive { gear: Gear::N, .. })
+        ));
+
+        // Changing the gear in a recorded body breaks the MAC.
+        let mut tampered = seal(KEY, 3, &drive(0.2, 0.0));
+        tampered.body = tampered.body.replace("\"D\"", "\"R\"");
+        assert_eq!(open(KEY, &mut last, &tampered), Err(ProtocolError::BadMac));
     }
 
     #[test]

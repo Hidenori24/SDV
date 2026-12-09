@@ -421,6 +421,11 @@ fn hub(
                             op.get("throttle").and_then(Value::as_f64).unwrap_or(0.0) as f32;
                         let steer = op.get("steer").and_then(Value::as_f64).unwrap_or(0.0) as f32;
                         let estop = op.get("estop").and_then(Value::as_bool).unwrap_or(false);
+                        // "N", "D" or "R" (ADR-0007); anything else asks for N.
+                        let gear = op
+                            .get("gear")
+                            .and_then(|gear| serde_json::from_value(gear.clone()).ok())
+                            .unwrap_or_default();
                         let allowed = uis
                             .get_mut(&id)
                             .is_some_and(|(_, limiter)| limiter.allow(now));
@@ -434,6 +439,7 @@ fn hub(
                                     throttle,
                                     steer,
                                     estop,
+                                    gear,
                                 },
                             );
                         }

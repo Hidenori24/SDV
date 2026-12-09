@@ -10,6 +10,9 @@ const STEP_NAMES = { fetch: "取得", verify: "検査", write: "書き込み", r
 
 let ws = null, connected = false, carConnected = false, busy = false, updating = false;
 let estopLatched = false, pressed = false, drive = { throttle: 0, steer: 0 };
+// ADR-0007: the requested gear. N at start and after E-Stop; the car engages it.
+let gear = "N", carGear = null, carGearEngaged = null;
+const GEAR_HINTS = { D: "押して上へ = 前へ", R: "押して上へ = 後ろへ", N: "まずギアを選んでください" };
 let driveTimer = null, estopTimer = null;
 
 // ---------------------------------------------------------------- connection
@@ -43,6 +46,9 @@ function onMessage(m) {
       $("speedLabel").textContent = m.speed_source === "measured" ? "速度（超音波で測定）" : "速度（予測。測っていない）";
       $("range").textContent = typeof m.range_m === "number" ? `${(m.range_m * 100).toFixed(0)} cm` : "—";
       $("estopState").textContent = m.estop ? "ON" : "OFF";
+      carGear = m.gear ?? null;
+      carGearEngaged = m.gear_engaged ?? null;
+      $("gearNow").textContent = carGear ? `${carGear} / ${carGearEngaged ?? "—"}` : "—";
       powerCeiling = typeof m.max_forward_power_ceiling === "number" ? m.max_forward_power_ceiling : null;
       $("powerNow").textContent = typeof m.max_forward_power === "number" ? m.max_forward_power.toFixed(2) : "—";
       $("powerCeiling").textContent = powerCeiling === null ? "—" : powerCeiling.toFixed(2);
@@ -157,7 +163,16 @@ function render() {
   $("sendConfig").disabled = !canUpdate || !configOk;
   $("sendPower").disabled = !canUpdate || !powerOk;
   for (const id of ["sendCalibration", "calMinus", "calPlus"]) $(id).disabled = !canUpdate || !calibrationKnown;
-  $("driveState").textContent = estopLatched ? "E-Stop 中" : pressed ? `走行中 ${drive.throttle.toFixed(2)}` : updating ? "更新中（走れません）" : "停止中";
+  $("driveState").textContent = estopLatched ? "E-Stop 中" : pressed ? (gear === "N" ? "N では走りません" : `走行中 ${gear} ${drive.throttle.toFixed(2)}`) : updating ? "更新中（走れません）" : "停止中";
+  for (const id of ["gearD", "gearN", "gearR"]) {
+    $(id).setAttribute("aria-pressed", String($(id).dataset.gear === gear));
+    $(id).disabled = !connected || !carConnected || (estopLatched && id !== "gearN");
+  }
+  $("padHint").innerHTML = `${GEAR_HINTS[gear]}<br>左右 = ステア`;
+  // While the car has not engaged the selected gear yet (D <-> R waits for a standstill), say so.
+  const waiting = carGear === gear && carGearEngaged && carGearEngaged !== gear;
+  $("gearState").textContent = waiting ? `ギア: ${gear}（止まるまで ${carGearEngaged} のまま。走りません）` : `ギア: ${gear}`;
+  $("gearState").className = "pill " + (waiting ? "bad" : gear === "N" ? "" : "ok");
 }
 
 // ---------------------------------------------------------------- driving
@@ -172,7 +187,15 @@ function padValues(event) {
   return { throttle: Math.round(throttle * 100) / 100, steer: Math.round((x * 2 - 1) * 100) / 100 };
 }
 
-function sendDrive() { send({ op: "drive", throttle: drive.throttle, steer: drive.steer, estop: estopLatched }); }
+function sendDrive() { send({ op: "drive", throttle: drive.throttle, steer: drive.steer, estop: estopLatched, gear }); }
+
+function selectGear(next) {
+  if (estopLatched && next !== "N") return;
+  gear = next;
+  sendDrive(); // the car keeps the gear, so one command is enough while the pad is not pressed
+  render();
+}
+for (const id of ["gearD", "gearN", "gearR"]) $(id).addEventListener("click", () => selectGear($(id).dataset.gear));
 
 function startDriving(event) {
   if (!connected || !carConnected) return;
@@ -206,6 +229,7 @@ window.addEventListener("blur", () => stopDriving());
 
 $("estop").addEventListener("click", () => {
   estopLatched = true;
+  gear = "N"; // the car returns to N on E-Stop; the driver selects D or R again after the release
   stopDriving(false);
   sendDrive();
   clearInterval(estopTimer);

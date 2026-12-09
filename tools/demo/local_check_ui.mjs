@@ -45,9 +45,12 @@ check("the car reports its diagnostics (#233)", !!diagnosed && Array.isArray(dia
   JSON.stringify(diagnosed?.diagnostics));
 
 // driving: held for 300 ms, then let go
-for (let i = 0; i < 6; i++) { send({ op: "drive", throttle: 0.3, steer: 0.2, estop: false }); await sleep(50); }
+send({ op: "drive", throttle: 0.3, steer: 0, estop: false });
+await sleep(200);
+check("the car starts in N: a drive command without a gear does not move it", lastInput().gear === "N" && lastInput().vehicle.v === 0, JSON.stringify({ gear: lastInput().gear, v: lastInput().vehicle.v }));
+for (let i = 0; i < 6; i++) { send({ op: "drive", throttle: 0.3, steer: 0.2, estop: false, gear: "D" }); await sleep(50); }
 const driving = lastInput();
-check("driving reaches the vehicle input", Math.abs(driving.throttle - 0.3) < 1e-6 && Math.abs(driving.steer - 0.2) < 1e-6, JSON.stringify({ throttle: driving.throttle, steer: driving.steer }));
+check("driving reaches the vehicle input", Math.abs(driving.throttle - 0.3) < 1e-6 && Math.abs(driving.steer - 0.2) < 1e-6 && driving.gear === "D", JSON.stringify({ throttle: driving.throttle, steer: driving.steer, gear: driving.gear }));
 check("the speed estimate rises while driving", driving.vehicle.v > 0, `v=${driving.vehicle.v.toFixed(3)}`);
 const moving = await update({ op: "install", variant: "1.1" }, 5000);
 check("an update is refused while the car moves", moving.end?.step === "rejected", moving.end?.detail);
@@ -103,9 +106,18 @@ await sleep(300);
 check("E-stop reaches the vehicle input and latches", lastInput().estop === true);
 await sleep(600);
 check("E-stop stays after the dead-man time", lastInput().estop === true);
-send({ op: "drive", throttle: 0, steer: 0, estop: false });
+send({ op: "drive", throttle: 0, steer: 0, estop: false, gear: "R" });
 await sleep(300);
 check("E-stop is released on request", lastInput().estop === false);
+check("after an E-stop the car stays in N until N is selected again", lastInput().gear === "N", lastInput().gear);
+
+// reversing (ADR-0007): N, then R, held for 300 ms
+send({ op: "drive", throttle: 0, steer: 0, estop: false, gear: "N" });
+await sleep(100);
+for (let i = 0; i < 6; i++) { send({ op: "drive", throttle: 0.3, steer: 0, estop: false, gear: "R" }); await sleep(50); }
+check("R reaches the vehicle input and the speed estimate goes negative", lastInput().gear === "R" && lastInput().vehicle.v < 0, `gear=${lastInput().gear} v=${lastInput().vehicle.v.toFixed(3)}`);
+await waitFor((m) => m.type === "status" && m.gear === "R" && m.gear_engaged === "R", 3000);
+check("the car reports the requested and the engaged gear", status()?.gear === "R" && status()?.gear_engaged === "R", `${status()?.gear} / ${status()?.gear_engaged}`);
 
 ws.close();
 console.log(failures ? `${failures} check(s) failed` : "all checks passed");
