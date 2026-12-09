@@ -10,6 +10,9 @@
 # Needs, before it starts: the FOTA data volume mounted at /var/lib/sdv-fota (pi_bringup.md, stage 1),
 # the calibration in ~/picarx-calib.json (tools/pi/calib), and tools/pi/build_demo_images.sh run once.
 # Stop tools/pi/calib/host.sh first: the vehicle host started here needs the same GPIO lines.
+# Binaries built elsewhere (tools/demo/update_pi.sh cross-builds them on the PC): SDV_PI_BIN=<dir> with
+# sdv-fota, sdv-fota-launcher, sdv-picarx-health and sdv-car-agent, and SDV_DEMO_IMAGES=<dir> with
+# sdv-picarx-1.0. Then nothing needs building on the Pi.
 # It asks for sudo. Running it again re-applies the configuration; it does not reset an initialized slot.
 set -euo pipefail
 umask 022
@@ -22,8 +25,9 @@ MAX_FORWARD_POWER=${SDV_MAX_FORWARD_POWER:-0.3}
 MAX_FORWARD_POWER_CEILING=${SDV_MAX_FORWARD_POWER_CEILING:-0.6}
 # The front ultrasonic sensor as "<trigger line>:<echo line>" (#161), e.g. SDV_ULTRASONIC=27:22. Check the
 # lines first with: rust/sdv-picarx/target/release/sdv-picarx-ultrasonic --trigger 27 --echo 22
-# Empty: no sensor, the speed is predicted from the commands only.
-ULTRASONIC=${SDV_ULTRASONIC:-}
+# Empty (SDV_ULTRASONIC=): no sensor, the speed is predicted from the commands only. Not set at all: keep
+# the lines of the agent installed earlier, if it had a sensor.
+ULTRASONIC=${SDV_ULTRASONIC-keep}
 IMAGES=${SDV_DEMO_IMAGES:-$HOME/sdv-demo-images}
 SERVER="" PUBLIC_KEY="" MAC_KEY="" DUMMY=0
 while [ $# -gt 0 ]; do
@@ -37,6 +41,22 @@ while [ $# -gt 0 ]; do
   esac
 done
 fail() { echo "fota_provision: $*" >&2; exit 1; }
+if [ "$ULTRASONIC" = keep ]; then
+  ULTRASONIC=$(sudo cat /etc/sdv-demo/agent.json 2>/dev/null | python3 -c '
+import json, sys
+try:
+    u = json.load(sys.stdin)["ultrasonic"]
+    print("%d:%d" % (int(u["trigger_line"]), int(u["echo_line"])))
+except Exception:
+    pass' || true)
+  [ -z "$ULTRASONIC" ] || echo "  keeping the ultrasonic sensor on lines $ULTRASONIC (SDV_ULTRASONIC= to remove it)"
+fi
+# Where the binaries come from: built on this Pi, or SDV_PI_BIN.
+pi_bin() {
+  if [ -n "${SDV_PI_BIN:-}" ]; then echo "$SDV_PI_BIN/$2"; else echo "$ROOT/rust/$1/target/release/$2"; fi
+}
+FOTA_BIN=$(pi_bin sdv-fota sdv-fota) LAUNCHER_BIN=$(pi_bin sdv-fota sdv-fota-launcher)
+HEALTH_BIN=$(pi_bin sdv-picarx sdv-picarx-health) AGENT_BIN=$(pi_bin sdv-demo sdv-car-agent)
 if [ "$DUMMY" = 1 ]; then
   [ -z "$PUBLIC_KEY$MAC_KEY" ] || fail "--dummy-keys and --public-key/--mac-key do not go together"
   dummy() { python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$ROOT/deploy/demo/dummy-keys.json" "$1"; }
@@ -53,9 +73,8 @@ python3 -c "import sys; c, g = float(sys.argv[1]), float(sys.argv[2]); sys.exit(
 [ -z "$ULTRASONIC" ] || [[ "$ULTRASONIC" =~ ^[0-9]+:[0-9]+$ ]] || fail "SDV_ULTRASONIC must be <trigger>:<echo>, e.g. 27:22"
 findmnt --mountpoint /var/lib/sdv-fota >/dev/null || fail "/var/lib/sdv-fota is not mounted (pi_bringup.md, stage 1)"
 [ -f "$CALIB" ] || fail "$CALIB is missing (tools/pi/calib)"
-for f in "$IMAGES/sdv-picarx-1.0" "$ROOT/rust/sdv-fota/target/release/sdv-fota" "$ROOT/rust/sdv-fota/target/release/sdv-fota-launcher" \
-         "$ROOT/rust/sdv-picarx/target/release/sdv-picarx-health" "$ROOT/rust/sdv-demo/target/release/sdv-car-agent"; do
-  [ -e "$f" ] || fail "$f is missing: run tools/pi/build_demo_images.sh first"
+for f in "$IMAGES/sdv-picarx-1.0" "$FOTA_BIN" "$LAUNCHER_BIN" "$HEALTH_BIN" "$AGENT_BIN"; do
+  [ -e "$f" ] || fail "$f is missing: run tools/pi/build_demo_images.sh first (or tools/demo/update_pi.sh on the PC)"
 done
 if pgrep -x sdv-picarx >/dev/null && ! systemctl is-active --quiet sdv-fota-launcher.service; then
   fail "a sdv-picarx is running (tools/pi/calib/host.sh?): stop it first"
@@ -63,10 +82,10 @@ fi
 
 echo "== 1. the application account and the binaries"
 id sdv-app >/dev/null 2>&1 || sudo useradd --system --user-group --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin sdv-app
-sudo install -m 0755 "$ROOT/rust/sdv-fota/target/release/sdv-fota" /usr/bin/sdv-fota
-sudo install -m 0755 "$ROOT/rust/sdv-fota/target/release/sdv-fota-launcher" /usr/bin/sdv-fota-launcher
-sudo install -m 0755 "$ROOT/rust/sdv-picarx/target/release/sdv-picarx-health" /usr/bin/sdv-picarx-health
-sudo install -m 0755 "$ROOT/rust/sdv-demo/target/release/sdv-car-agent" /usr/bin/sdv-car-agent
+sudo install -m 0755 "$FOTA_BIN" /usr/bin/sdv-fota
+sudo install -m 0755 "$LAUNCHER_BIN" /usr/bin/sdv-fota-launcher
+sudo install -m 0755 "$HEALTH_BIN" /usr/bin/sdv-picarx-health
+sudo install -m 0755 "$AGENT_BIN" /usr/bin/sdv-car-agent
 
 echo "== 2. the vehicle host's configuration (calibration from $CALIB)"
 TMP=$(mktemp -d)

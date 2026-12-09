@@ -5,6 +5,9 @@
 #   tools/demo/build_pi_images.sh               # demo-images/sdv-picarx-{1.0,1.1,broken}
 #   tools/demo/build_pi_images.sh --out <dir>
 #   tools/demo/build_pi_images.sh --check       # only say whether this PC can cross-build
+#   tools/demo/build_pi_images.sh --tools <dir> # also the Pi's tools outside FOTA (tools/demo/update_pi.sh):
+#                                               # sdv-fota, sdv-fota-launcher, sdv-picarx-health,
+#                                               # sdv-picarx-ultrasonic, sdv-car-agent
 #
 # Same build as tools/pi/build_demo_images.sh on the Pi (release, SDV_DEMO_VARIANT, no features),
 # for aarch64-unknown-linux-gnu with the cross toolchain the CI's aarch64 job uses. Needs, once:
@@ -18,11 +21,12 @@
 set -euo pipefail
 umask 022
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
-OUT=$ROOT/demo-images CHECK=0
+OUT=$ROOT/demo-images CHECK=0 TOOLS=
 while [ $# -gt 0 ]; do
   case "$1" in
     --out) OUT=$2; shift 2 ;;
     --check) CHECK=1; shift ;;
+    --tools) TOOLS=$2; shift 2 ;;
     -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -62,15 +66,28 @@ for variant in 1.0 1.1 broken; do
   install -m 0755 "$BUILT" "$OUT/sdv-picarx-$variant"
 done
 
-# The newest glibc symbol version the images need (GLIBC_2.xx), so a too new toolchain shows here
-# and not as "version GLIBC_2.xx not found" when the Pi starts the image in its trial.
-needed=$("$OBJDUMP" -T "$OUT/sdv-picarx-1.0" | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
+BUILT_FILES=("$OUT"/sdv-picarx-1.0 "$OUT"/sdv-picarx-1.1 "$OUT"/sdv-picarx-broken)
+if [ -n "$TOOLS" ]; then
+  echo "== the Pi's tools for $TARGET"
+  mkdir -p "$TOOLS"
+  for spec in sdv-fota:sdv-fota sdv-fota:sdv-fota-launcher sdv-picarx:sdv-picarx-health \
+              sdv-picarx:sdv-picarx-ultrasonic sdv-demo:sdv-car-agent; do
+    crate=${spec%%:*} bin=${spec#*:}
+    cargo build -q --release --target "$TARGET" --manifest-path "$ROOT/rust/$crate/Cargo.toml" --bin "$bin"
+    install -m 0755 "$ROOT/rust/$crate/target/$TARGET/release/$bin" "$TOOLS/$bin"
+    BUILT_FILES+=("$TOOLS/$bin")
+  done
+fi
+
+# The newest glibc symbol version the binaries need (GLIBC_2.xx), so a too new toolchain shows
+# here and not as "version GLIBC_2.xx not found" on the Pi (an image would fail its trial).
+needed=$(for f in "${BUILT_FILES[@]}"; do "$OBJDUMP" -T "$f"; done | grep -o 'GLIBC_[0-9.]*' | sed 's/GLIBC_//' | sort -uV | tail -1)
 newest=$(printf '%s\n%s\n' "$needed" "$PI_GLIBC" | sort -V | tail -1)
 if [ "$newest" != "$PI_GLIBC" ]; then
-  rm -f "$OUT"/sdv-picarx-1.0 "$OUT"/sdv-picarx-1.1 "$OUT"/sdv-picarx-broken
-  echo "このイメージは glibc $needed を要りますが、Pi は $PI_GLIBC です（SDV_PI_GLIBC）。Pi では起動できないので消しました。" >&2
+  rm -f "${BUILT_FILES[@]}"
+  echo "作ったものは glibc $needed を要りますが、Pi は $PI_GLIBC です（SDV_PI_GLIBC）。Pi では起動できないので消しました。" >&2
   echo "Pi でビルドしてください: Pi で tools/pi/build_demo_images.sh、PC で scp '<ユーザー>@<Pi>:sdv-demo-images/sdv-picarx-*' demo-images/" >&2
   exit 4
 fi
-echo "glibc: イメージが要るのは $needed まで（Pi の $PI_GLIBC で動きます）"
-ls -l "$OUT"/sdv-picarx-*
+echo "glibc: 要るのは $needed まで（Pi の $PI_GLIBC で動きます）"
+ls -l "${BUILT_FILES[@]}"
