@@ -23,6 +23,9 @@ const path = [];            // 全体マップ用の間引き済み軌跡 {x,y}
 let pathDist = 0;
 const hist = [];            // {t,v,steer}
 let paused = false, scenario = false, estop = false, speed = 1;
+// ADR-0007: the requested gear (the simulator starts in D, as before the gear existed)
+let gear = "D";
+const GEAR_CODE = { N: 0, D: 1, R: 2 }, GEAR_NAME = ["N", "D", "R"];
 let last = null, acc = 0;
 const keys = new Set();
 // キーのステアアシスト: 全舵を切るのに約0.8秒（実車のハンドルに近づける）、離すと約0.3秒でセンターへ
@@ -35,8 +38,18 @@ function out() { return new Float32Array(mem.buffer, wasm.sdv_out_ptr(), wasm.sd
 // GUIのスライダー/キーは直感どおり「右 = 正」なので、モデルへ渡すときに符号を反転する。
 function applyInput() {
   wasm.sdv_set_input(+$("thr").value, +$("brk").value, -Number($("str").value));
+  wasm.sdv_set_gear(GEAR_CODE[gear]);
   wasm.sdv_set_estop(estop ? 1 : 0);
 }
+
+function setGear(next) {
+  gear = next;
+  for (const id of ["gearD", "gearN", "gearR"]) {
+    const on = $(id).dataset.gear === gear;
+    $(id).classList.toggle("on", on); $(id).setAttribute("aria-pressed", on);
+  }
+}
+for (const id of ["gearD", "gearN", "gearR"]) $(id).addEventListener("click", () => setGear($(id).dataset.gear));
 
 function resetSim() {
   wasm.sdv_reset();
@@ -304,6 +317,9 @@ function updateHud(o) {
   $("viewwrap").classList.toggle("estop", sysEstop || estop);
   $("estopBanner").textContent = estop ? "■ E-STOP 作動中" : "■ E-STOP（ウォッチドッグ検出）";
   $("safetyIco").textContent = sf.ico; $("safetyLbl").textContent = sf.lbl; $("safetySub").textContent = sf.sub;
+  // The engaged gear; while D <-> R waits for a standstill it differs from the selected one
+  const engaged = GEAR_NAME[wasm.sdv_gear()] ?? "?";
+  $("gearO").value = scenario || engaged === gear ? engaged : `${engaged}（${gear} は停止後）`;
   if (scenario) { setSlider("thr", o[IDX.thr]); setSlider("brk", o[IDX.brk]); setSlider("str", -o[IDX.str]); }
 }
 
@@ -317,7 +333,7 @@ window.sdvSim = {
   onStep(fn) { twinStep = fn; },
   state(o = out()) { return { t: o[IDX.t], x: o[IDX.x], y: o[IDX.y], yaw: o[IDX.yaw], v: o[IDX.v] }; },
   /** いまシミュレーションに与えている入力（モデルの符号: steer は左が +） */
-  input() { return { throttle: +$("thr").value, brake: +$("brk").value, steer: -Number($("str").value), estop }; },
+  input() { return { throttle: +$("thr").value, brake: +$("brk").value, steer: -Number($("str").value), estop, gear }; },
   /** Pi と同じ初期状態から始める: シナリオを止め、等速・再生中にして、リセットする */
   startTwin() {
     if (scenario) setScenarioMode(false);

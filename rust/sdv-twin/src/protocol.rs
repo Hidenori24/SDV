@@ -6,6 +6,7 @@
 //! Adding fields is not a version change; viewers ignore fields they do not know. Renaming,
 //! removing, or changing the meaning or unit of a field is.
 
+use sdv_core::model::Gear;
 use sdv_core::rte::SystemState;
 use sdv_core::sim::Row;
 use sdv_core::telemetry::{TelemetrySystemState, VehicleTelemetry};
@@ -100,6 +101,9 @@ pub struct Input {
     pub brake: f32,
     /// -1..1, positive to the left (the model's sign; the page's slider is the opposite)
     pub steer: f32,
+    /// Requested gear (ADR-0007), where the source knows it.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub gear: Option<Gear>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize)]
@@ -154,6 +158,7 @@ impl StateFrame {
                 throttle: row.input.throttle,
                 brake: row.input.brake,
                 steer: row.input.steer,
+                gear: Some(row.input.gear),
             },
             cmd: Cmd {
                 drive_accel: row.cmd.drive_accel_cmd,
@@ -189,6 +194,7 @@ impl StateFrame {
                 throttle: telemetry.input.throttle,
                 brake: telemetry.input.brake,
                 steer: telemetry.input.steer,
+                gear: None,
             },
             cmd: Cmd {
                 drive_accel: telemetry.command.drive_accel,

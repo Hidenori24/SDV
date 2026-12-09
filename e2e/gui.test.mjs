@@ -68,6 +68,18 @@ test("steering sign: left makes the yaw rate positive, right negative", () =>
     }
   }));
 
+test("gear R: the simulator reverses, and D <-> R waits for a standstill", () =>
+  withPage("", async ({ page }) => {
+    await page.click("#gearR");
+    assert.equal(await page.getAttribute("#gearR", "aria-pressed"), "true");
+    await page.keyboard.down("ArrowUp");
+    await page.waitForFunction(() => parseFloat(document.getElementById("s_v").textContent) < -0.5, null, { timeout: 15_000 });
+    // D while rolling backwards: R stays engaged until the car has stopped
+    await page.click("#gearD");
+    await page.waitForFunction(() => /R（D は停止後）/.test(document.getElementById("gearO").textContent), null, { timeout: 5_000 });
+    await page.keyboard.up("ArrowUp");
+  }));
+
 test("config trial: a watchdog that is too strict is rolled back by itself after a short bus outage", () =>
   withPage("", async ({ page }) => {
     await page.click("#cfgbox summary");
@@ -163,7 +175,7 @@ test("twin driving: a wrong key is refused; with the key, the PC and Pi simulati
       });
       // Pi follows: frames made from this page's input arrive, and it moves (the display may still show
       // the Pi's demo from before the claim for a moment, so wait for the input first)
-      await page.waitForFunction(() => document.getElementById("tw_in").textContent === "0.50 / 0.00 / -0.30", null, { timeout: 10_000 });
+      await page.waitForFunction(() => document.getElementById("tw_in").textContent === "0.50 / 0.00 / -0.30 / D", null, { timeout: 10_000 });
       await page.waitForFunction(() => parseFloat(document.getElementById("tw_v").textContent) > 0.5, null, { timeout: 10_000 });
       assert.doesNotMatch(await text(page, "#twinCtl"), /受け付けませんでした/, "every request was accepted");
       await page.waitForTimeout(1500);
@@ -171,6 +183,21 @@ test("twin driving: a wrong key is refused; with the key, the PC and Pi simulati
       const max = parseFloat(/最大 ([\d.]+)/.exec(div)[1]);
       assert.ok(max < 0.3, `the two simulations stay together: ${div}`);
       assert.match(await text(page, "#tw_lat"), /ms/);
+
+      // Reversing (ADR-0007): brake to a stop, select R, and both simulations go backwards together
+      const setInput = (values) => page.evaluate((v) => {
+        for (const [id, x] of v) { const s = document.getElementById(id); s.value = x; s.dispatchEvent(new Event("input")); }
+      }, values);
+      await setInput([["thr", 0], ["brk", 1], ["str", 0]]);
+      await page.click("#gearR");
+      await page.waitForFunction(() => document.getElementById("tw_in").textContent.endsWith("/ R"), null, { timeout: 10_000 });
+      await page.waitForFunction(() => Math.abs(parseFloat(document.getElementById("tw_v").textContent)) < 0.02, null, { timeout: 15_000 });
+      await setInput([["brk", 0], ["thr", 0.5]]);
+      await page.waitForFunction(() => parseFloat(document.getElementById("tw_v").textContent) < -0.3, null, { timeout: 10_000 });
+      await page.waitForTimeout(1000);
+      const back = await text(page, "#tw_div");
+      assert.ok(parseFloat(/最大 ([\d.]+)/.exec(back)[1]) < 0.3, `still together while reversing: ${back}`);
+      assert.doesNotMatch(await text(page, "#twinCtl"), /受け付けませんでした/, "requests with a gear are accepted");
 
       await page.click("#twinRelease");
       await page.waitForFunction(() => /離しました/.test(document.getElementById("twinCtl").textContent));

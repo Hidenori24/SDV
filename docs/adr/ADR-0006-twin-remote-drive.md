@@ -99,7 +99,7 @@ MAC の対象（`frame_mac(session_key, data_id, seq, payload)`）:
 | type | data_id | payload |
 |---|---|---|
 | `claim` | `0x5401` | なし（0 バイト） |
-| `drive` | `0x5402` | throttle・brake・steer（各 f32、ビッグエンディアン）、estop（u8: 0/1）。13 バイト |
+| `drive` | `0x5402` | throttle・brake・steer（各 f32、ビッグエンディアン）、estop（u8: 0/1）。13 バイト。ギア（ADR-0007）を送るときは、その後ろに u8（0 N・1 D・2 R）を足して 14 バイト |
 | `release` | `0x5403` | なし |
 
 - `seq` は `claim`・`drive`・`release` で共通の 1 本のカウンタ（u32）。JSON の数値の `throttle` などは、MAC の検証にはそれを f32 にしたものを使う（画面も f32 にしてから MAC を作る）

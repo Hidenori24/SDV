@@ -66,7 +66,7 @@ pub fn run_with_control(hub: &Hub, rate_hz: u32, stop: &AtomicBool, control: Opt
                     throttle: command.throttle,
                     brake: command.brake,
                     steer: command.steer,
-                    ..DriverInput::default()
+                    gear: command.gear_or_d(),
                 };
                 sim.set_estop_request(command.estop);
                 Some(seq)
