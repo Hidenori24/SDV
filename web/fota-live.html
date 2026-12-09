@@ -18,7 +18,7 @@ header,main{max-width:1080px;margin:auto;padding:14px 16px}header{display:flex;f
 button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:9px;padding:10px 14px;cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:disabled{opacity:.5;cursor:not-allowed}button.estop{background:var(--bad);color:#fff;border-color:var(--bad);font-weight:700}button.primary{background:var(--accent);color:#fff;border-color:var(--accent);font-weight:700}
 .fw{display:grid;grid-template-columns:1fr 1fr;gap:10px}.fw button{text-align:left}.fw button small{display:block;color:var(--sub);font-size:12px}.fw button.warnbtn{border-style:dashed}
 #timeline{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:6px}#timeline li{border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px}#timeline li b{margin-right:6px}#timeline li.committed,#timeline li.healthy{border-color:var(--ok);background:var(--ok-soft)}#timeline li.rolled_back,#timeline li.trial{border-color:var(--warn);background:var(--warn-soft)}#timeline li.rejected{border-color:var(--bad);background:var(--bad-soft)}
-input[type=number]{font:inherit;width:90px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}.msg{font-size:13px;min-height:20px;white-space:pre-wrap;margin-top:8px}.msg.err{color:var(--bad)}.notice{background:var(--warn-soft);border-radius:9px;padding:8px 12px;font-size:13px;margin-top:10px;min-height:0}.notice:empty{display:none}
+input[type=number]{font:inherit;width:90px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}select{font:inherit;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}.msg{font-size:13px;min-height:20px;white-space:pre-wrap;margin-top:8px}.msg.err{color:var(--bad)}.notice{background:var(--warn-soft);border-radius:9px;padding:8px 12px;font-size:13px;margin-top:10px;min-height:0}.notice:empty{display:none}
 table.keys{width:100%;border-collapse:collapse;font-size:13px}table.keys th,table.keys td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left}table.keys td{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}table.keys td.ok{color:var(--ok);font-family:inherit}table.keys td.bad{color:var(--bad);font-family:inherit;font-weight:700}
 table.diag td{font-family:inherit}pre.log{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;margin:8px 0 0;white-space:pre-wrap;word-break:break-all;max-height:160px;overflow:auto}
 label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-size:13px;width:220px;padding:4px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink)}
@@ -73,7 +73,7 @@ label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-si
 
   <div class="grid">
     <section class="card">
-      <h2>3. 数字（Config・出力の上限）を変える</h2>
+      <h2>3. 数字（Config・出力の上限・較正）を変える</h2>
       <p class="sub">ステアの最大角。起動時に振る大きさが変わります。車と同じ検査（Rust の WebAssembly）を、送る前にこの画面でも行います。</p>
       <div class="row"><label>最大角 <input id="steerDeg" type="number" min="1" max="60" step="1" value="20"> 度</label><button id="sendConfig" class="primary">この値を車へ</button></div>
       <div id="configMsg" class="msg"></div>
@@ -85,6 +85,28 @@ label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-si
         <div class="metric"><span>この車の天井</span><strong id="powerCeiling">—</strong></div>
       </div>
       <div id="powerMsg" class="msg"></div>
+      <h3 style="margin:14px 0 4px;font-size:15px">較正（タイヤのずれ・向き）</h3>
+      <p class="sub">まっすぐのときにタイヤが横を向いていたら、中立を少しずつ動かします。送るたびに車両アプリが再起動して、新しい中立にタイヤを戻します。<b>止まっているとき</b>だけ、<b>タイヤを浮かせて</b>。決まった値は Pi の較正ファイルにも書くので、入れ直しても残ります。</p>
+      <div class="row">
+        <button id="calMinus" title="中立を 1° 減らして、すぐ車へ送る">中立 −1°</button>
+        <label>中立 <input id="calCenter" type="number" min="-45" max="45" step="0.5" value="0"> 度</label>
+        <button id="calPlus" title="中立を 1° 増やして、すぐ車へ送る">中立 +1°</button>
+      </div>
+      <div class="row">
+        <label>振れ幅 <input id="calSwing" type="number" min="1" max="60" step="1" value="25"> 度</label>
+        <label>ステアの向き <select id="calDirection"><option value="1">1</option><option value="-1">−1（逆）</option></select></label>
+      </div>
+      <div class="row">
+        <label>前進のとき 左 <select id="calLeftHigh"><option value="true">High</option><option value="false">Low</option></select></label>
+        <label>右 <select id="calRightHigh"><option value="true">High</option><option value="false">Low</option></select></label>
+        <button id="sendCalibration" class="primary">この較正を車へ</button>
+      </div>
+      <div class="metrics" style="margin-top:8px">
+        <div class="metric"><span>車の今の中立</span><strong id="calNow">—</strong></div>
+        <div class="metric"><span>振れ幅・向き</span><strong id="calSwingNow">—</strong></div>
+        <div class="metric"><span>前進（左・右）</span><strong id="calMotorNow">—</strong></div>
+      </div>
+      <div id="calMsg" class="msg"></div>
     </section>
 
     <section class="card">

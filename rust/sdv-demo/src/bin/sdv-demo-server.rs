@@ -17,7 +17,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use sdv_demo::protocol::{self, CarCommand, CarEvent, KeyFingerprints, Step};
 use sdv_demo::server::{
-    config_for_steer, drive_power_limits, tamper, DriveLimiter, UpdateGate, Variant, VersionCounter,
+    calibration_payload, config_for_steer, drive_power_limits, tamper, DriveLimiter, UpdateGate,
+    Variant, VersionCounter,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -437,7 +438,7 @@ fn hub(
                             );
                         }
                     }
-                    "install" | "config" | "power" => {
+                    "install" | "config" | "power" | "calibration" => {
                         if car.is_none() {
                             if let Some((tx, _)) = uis.get(&id) {
                                 let _ = tx.send(notice("車がつながっていません"));
@@ -474,6 +475,26 @@ fn hub(
                             thread::spawn(move || {
                                 let _ = tx.send(HubIn::Signed(job.run()));
                             });
+                        } else if kind == "calibration" {
+                            match calibration_payload(&op) {
+                                Ok(calibration_json) => {
+                                    let signature =
+                                        sdv_sec::ed25519_sign(&seed, calibration_json.as_bytes());
+                                    let command = CarCommand::SetCalibration {
+                                        calibration_json,
+                                        signature_hex: protocol::to_hex(&signature),
+                                    };
+                                    let _ = hub_tx.send(HubIn::Signed(Ok(command)));
+                                }
+                                Err(reason) => {
+                                    gate.finish();
+                                    broadcast(&uis, &notice(&format!("送りません: {reason}")));
+                                    broadcast(
+                                        &uis,
+                                        &json!({"type": "queue", "busy": false}).to_string(),
+                                    );
+                                }
+                            }
                         } else if kind == "power" {
                             let value = op
                                 .get("max_forward_power")

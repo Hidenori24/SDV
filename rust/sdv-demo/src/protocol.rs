@@ -33,6 +33,14 @@ pub enum CarCommand {
         limits_json: String,
         signature_hex: String,
     },
+    /// Change the steering and motor direction calibration (#235), signed with Ed25519 like a
+    /// Config. `calibration_json` holds the fields of [`crate::agent::CALIBRATION_FIELDS`] by
+    /// name, e.g. `{"steering_center_degrees": -2.0, ...}`. The motor duty is not among them: it
+    /// would bypass the power limit (ADR-0006).
+    SetCalibration {
+        calibration_json: String,
+        signature_hex: String,
+    },
     /// Sent once after connecting, so the car reports its status.
     Hello,
 }
@@ -99,6 +107,10 @@ pub enum CarEvent {
         /// The distance to whatever is ahead (m), while the sensor has a fresh reading.
         #[serde(default)]
         range_m: Option<f32>,
+        /// The steering and motor direction calibration the vehicle host runs with, if the car
+        /// could read it (the fields of `SetCalibration`).
+        #[serde(default)]
+        calibration: Option<serde_json::Value>,
         /// Fingerprints of the keys the car uses (#232). Absent from older cars.
         #[serde(default)]
         keys: Option<KeyFingerprints>,

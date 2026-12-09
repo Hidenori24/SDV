@@ -116,6 +116,7 @@ tools/demo/update_pi.sh --pi <ユーザー>@<Pi の IP>
 5. **改ざんした更新**: 中身が署名と合わず、車が検査で拒否する（書きかけの分は捨てられ、今の版のまま）
 6. **E-Stop**: 押すと、解除するまで走れない
 7. **出力の上限を変える**（タイヤを浮かせて、回り方を見ながら）: 0.3 → 0.4 など。天井より上は、画面が送らず、送っても車が拒否する
+8. **較正を直す**（止まっていて、タイヤを浮かせて）: まっすぐのときタイヤが横を向いていたら「中立 −1°」「中立 +1°」で、まっすぐになるまで寄せる（押すたびに車へ送り、車両アプリが再起動してタイヤを新しい中立に戻す）。振れ幅・ステアの向き・前進のときの左右の向き（High / Low）も同じ所で変えられる。確定した値は Pi の較正ファイル（`~/picarx-calib.json`）にも書くので、`fota_provision.sh` を打ち直しても残る。デューティ（`minimum_duty` / `maximum_duty`）は、出力の上限を迂回できてしまうので画面からは変えない（ADR-0006。Pi の `tools/pi/calib/set.py` で）
 
 版番号は毎回 1 つ上がります（1.2.0、1.3.0 …）。車は、今より古い版番号の更新を拒否するためです（ダウングレードの防止）。画面の「v1.0」も、新しい版番号で入ります。
 
@@ -132,6 +133,8 @@ tools/demo/local_check.sh
 - 運転が入力に届き、推定速度が上がる。動いている間の更新は拒否される。指示が途絶えると止まる
 - v1.1 が確定し、車の版が変わる。壊れた版はロールバック。改ざんは拒否（`PayloadHashMismatch`）
 - 範囲内の Config は確定、範囲外は送られない
+- 出力の上限: 天井以下は確定、天井より上は車が拒否
+- 較正: 車の値が届く。範囲内は確定して較正ファイルにも書かれる。範囲外は車が拒否、向きが ±1 でなければ送られない
 - E-Stop が届き、デッドマンの時間を過ぎても残り、解除できる
 
 ## うまくいかないとき
@@ -145,6 +148,7 @@ tools/demo/local_check.sh
 | ボタンを押すと「署名できません」 | PC の `demo-images/` に `sdv-picarx-1.0` などがあるか |
 | 更新が「拒否」: 署名が合わない | Pi の公開鍵と PC の鍵が違う。`server_setup.sh` を打ち直したなら、`fota_provision.sh` も打ち直す |
 | 「出力の上限の署名が合いません」 | 同じく、Pi の `agent.json` の `config_public_key_hex` と PC の鍵が違う。台の上なら、両方で `--dummy-keys` にするのが早い |
+| 較正が「確定（ただし … には書けません）」 | 車には効いているが、Pi の較正ファイルに書けなかった。`/etc/sdv-demo/agent.json` の `calibration_file` がそのファイルか（`fota_provision.sh` を打ち直すと入る）。そのままだと、次に `fota_provision.sh` を打ったとき前の較正に戻る |
 | 「署名できません: … がありません」 | PC の `demo-images/` にイメージが無い。Linux の PC なら `tools/demo/build_pi_images.sh`（足りない道具を表示します）。Mac なら Pi の `~/sdv-demo-images/sdv-picarx-*` を `scp` で持ってくる |
 | 更新が試験起動で必ず戻る（`version GLIBC_2.xx not found`） | PC でクロスビルドしたイメージが、Pi より新しい glibc を要る。Pi で `ldd --version` を見て、PC で `SDV_PI_GLIBC=<その版> tools/demo/build_pi_images.sh`（止まったら Pi でビルド） |
 | 「パッケージを取れません: curl failed: exit status: 7」 | `demo-server.json` の `public_base_url` が `localhost` など。Pi から見た PC の IP にして、サーバを起動し直す（起動時にも注意が出る） |
