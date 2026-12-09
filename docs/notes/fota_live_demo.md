@@ -36,6 +36,8 @@ tools/demo/server_setup.sh --address <PC の IP アドレス>     # Mac なら: 
 ```
 
 - `sdv-fota-sign`（署名）と `sdv-demo-server` をビルドし、鍵（`demo-keys/`。git には入らない）を作ります
+- **Linux の PC なら、Pi のイメージ（v1.0 / v1.1 / broken）もここで作ります**（クロスビルド、`tools/demo/build_pi_images.sh`）。初回だけ `rustup target add aarch64-unknown-linux-gnu` と `sudo apt-get install gcc-aarch64-linux-gnu libc6-dev-arm64-cross` が要ります。足りなければ何が要るかを表示して、Pi で作る手順（下の 2）を案内します。Mac では Pi で作ります
+- クロスビルドしたイメージは PC の glibc（Ubuntu 24.04 なら 2.39）を要ります。Pi（trixie）は 2.41 なので動きます。それより古い Pi なら `SDV_PI_GLIBC=<Pi の ldd --version>` を付けると、動かないイメージは作らずに止まります
 - 最後に、Pi で打つコマンド（公開鍵と MAC の鍵の入ったもの）が表示されます。控えておきます
 - 署名の seed（`demo-keys/seed.hex`）は PC から出しません。Pi へ渡すのは、公開鍵と MAC の鍵だけです
 - `--address` は、**Pi から見たこの PC の IP** です（`hostname -I`）。`localhost` にすると、車がパッケージを取れません（`curl failed: exit status: 7`）
@@ -54,7 +56,7 @@ cd ~/SDV && git pull
 tools/pi/build_demo_images.sh            # 3 つの版（v1.0 / v1.1 / broken）と、エージェントなどをビルド。数分かかります
 ```
 
-PC で、Pi のイメージを取ってきます:
+PC でイメージを作れなかったとき（Mac など）だけ、PC で Pi のイメージを取ってきます（Pi でビルドしたイメージを使いたいときは、PC で `--no-images` を付けると `demo-images/` をそのままにします）:
 
 ```sh
 scp '<ユーザー>@sdv-pi.local:sdv-demo-images/sdv-picarx-*' demo-images/
@@ -87,6 +89,21 @@ rust/sdv-demo/target/release/sdv-demo-server --config demo-server.json
 
 - Mac では、初回に「受信接続を許可しますか」と聞かれます。**許可**します（Pi と見ている人の端末からつなぐため）
 - 同じネットワークの端末のブラウザで `http://<PC の IP>:8080/` を開きます。「サーバ: 接続」「車: 接続」になれば準備完了です
+
+### 4. あとで Pi のソフトを新しくする（PC から。Linux の PC）
+
+PC で `git pull` したら、Pi に入らずに、Pi の FOTA の外にあるソフト（車のエージェント、`sdv-fota`、launcher、health、systemd のユニットと設定）を新しくできます:
+
+```sh
+tools/demo/update_pi.sh --pi <ユーザー>@<Pi の IP>
+```
+
+- PC でクロスビルドし（`tools/demo/build_pi_images.sh --tools`）、`ssh` で Pi の `~/sdv-bundle` に送って、そこで `fota_provision.sh` を打ちます。Pi で sudo のパスワードを聞かれます
+- **Pi でのビルドも `git pull` も要りません**（Pi に Rust の道具が無くても動きます）
+- PC のアドレスと鍵は、PC の `demo-server.json` と `demo-keys/` から取ります（`server_setup.sh` のあと）。アドレスを変えるなら `--address`
+- 超音波センサーの線は、Pi に入っているものを引き継ぎます（変えるなら `SDV_ULTRASONIC=27:22`、外すなら `SDV_ULTRASONIC=`）。出力の上限と較正も、入っているものが残ります
+- 車両アプリ（スロットのイメージ）は、今までどおり画面から FOTA で入れ替えます。ここで送るイメージは、FOTA をまだ初期化していない Pi にだけ使います
+- MAC の鍵は、`ssh` のコマンドの引数で Pi に渡ります（Pi の上では一瞬 `ps` に見えます）。台の上で使う前提です
 
 ## デモの順番（例）
 
@@ -132,7 +149,8 @@ tools/demo/local_check.sh
 | 更新が「拒否」: 署名が合わない | Pi の公開鍵と PC の鍵が違う。`server_setup.sh` を打ち直したなら、`fota_provision.sh` も打ち直す |
 | 「出力の上限の署名が合いません」 | 同じく、Pi の `agent.json` の `config_public_key_hex` と PC の鍵が違う。台の上なら、両方で `--dummy-keys` にするのが早い |
 | 較正が「確定（ただし … には書けません）」 | 車には効いているが、Pi の較正ファイルに書けなかった。`/etc/sdv-demo/agent.json` の `calibration_file` がそのファイルか（`fota_provision.sh` を打ち直すと入る）。そのままだと、次に `fota_provision.sh` を打ったとき前の較正に戻る |
-| 「署名できません: … がありません」 | PC の `demo-images/` にイメージが無い。Pi の `~/sdv-demo-images/sdv-picarx-*` を `scp` で持ってくる |
+| 「署名できません: … がありません」 | PC の `demo-images/` にイメージが無い。Linux の PC なら `tools/demo/build_pi_images.sh`（足りない道具を表示します）。Mac なら Pi の `~/sdv-demo-images/sdv-picarx-*` を `scp` で持ってくる |
+| 更新が試験起動で必ず戻る（`version GLIBC_2.xx not found`） | PC でクロスビルドしたイメージが、Pi より新しい glibc を要る。Pi で `ldd --version` を見て、PC で `SDV_PI_GLIBC=<その版> tools/demo/build_pi_images.sh`（止まったら Pi でビルド） |
 | 「パッケージを取れません: curl failed: exit status: 7」 | `demo-server.json` の `public_base_url` が `localhost` など。Pi から見た PC の IP にして、サーバを起動し直す（起動時にも注意が出る） |
 | 車が動かない、更新が進まない | まず画面の「6. 車の診断」。launcher が active か、車両アプリが READY か、データ領域がマウントされているか、`/run/sdv-picarx` の持ち主が `sdv-app` か。launcher が止まっていれば、ログの最後の行が理由 |
 | 画面の「5. 鍵」に ✗ がある | その行の鍵が PC と車で違う。✗ の行の操作は車が拒否する（MAC → 運転と指示が BadMac、署名 → Config・出力の上限・FW の更新が「署名が合いません」）。台の上なら、両方で `--dummy-keys` にするのが早い |
