@@ -3,6 +3,7 @@
 #
 #   tools/demo/server_setup.sh --address <this PC's address seen from the Pi, e.g. 192.168.0.10>
 #   tools/demo/server_setup.sh --address <...> --dummy-keys   # bench only: the keys in the repository
+#   tools/demo/server_setup.sh --address <...> --no-images    # keep demo-images/ (copied from the Pi)
 #
 # --dummy-keys uses deploy/demo/dummy-keys.json, which is public: anyone can sign updates and drive
 # the car with it. Only for a car on the bench with its tyres off the ground. Pair it with
@@ -12,17 +13,19 @@
 # Creates, in the repository root (all git-ignored):
 #   demo-keys/seed.hex   Ed25519 signing seed (0600). Stays on this PC.
 #   demo-keys/mac.key    MAC key for commands to the car (0600). Also goes to the Pi.
-#   demo-images/         put the Pi's images here (tools/pi/build_demo_images.sh)
+#   demo-images/         the Pi's images: cross-built here (tools/demo/build_pi_images.sh) on a
+#                        Linux PC that can; otherwise build them on the Pi and copy them here
 #   demo-server.json     the server's configuration
 # Then prints the line to run on the Pi (tools/pi/fota_provision.sh).
 set -euo pipefail
 ROOT=$(cd "$(dirname "$0")/../.." && pwd)
 cd "$ROOT"
-ADDRESS="" DUMMY=0
+ADDRESS="" DUMMY=0 IMAGES=1
 while [ $# -gt 0 ]; do
   case "$1" in
     --address) ADDRESS=$2; shift 2 ;;
     --dummy-keys) DUMMY=1; shift ;;
+    --no-images) IMAGES=0; shift ;;   # keep demo-images/ as it is (e.g. images copied from the Pi)
     -h|--help) awk 'NR > 1 && !/^#/ { exit } NR > 1 { sub(/^# ?/, ""); print }' "$0"; exit 0 ;;
     *) echo "unknown option: $1" >&2; exit 2 ;;
   esac
@@ -63,6 +66,15 @@ fi
 [ -f demo-keys/mac.key ] || new_key demo-keys/mac.key
 chmod 600 demo-keys/seed.hex demo-keys/mac.key
 
+IMAGES_BUILT=0
+if [ "$IMAGES" = 1 ]; then
+  if tools/demo/build_pi_images.sh --out demo-images; then
+    IMAGES_BUILT=1
+  else
+    echo "注意: Pi のイメージをこの PC で作れませんでした（上の理由）。Pi で作って持ってきます（下の 1）" >&2
+  fi
+fi
+
 python3 - "$ADDRESS" <<'PY'
 import json, sys
 config = json.load(open("deploy/demo/server.example.json"))
@@ -75,8 +87,12 @@ PUBLIC_KEY=$(printf '%s\n' "$KEYS" | awk '$1 == "public_key" {print $2}')
 MAC_KEY=$(printf '%s\n' "$KEYS" | awk '$1 == "mac_key" {print $2}')
 echo
 echo "準備ができました。"
-echo "1. Pi のイメージを demo-images/ にコピーする（Pi で tools/pi/build_demo_images.sh のあと）"
-echo "     scp '<ユーザー>@sdv-pi.local:sdv-demo-images/sdv-picarx-*' demo-images/"
+if [ "$IMAGES_BUILT" = 1 ]; then
+  echo "1. Pi のイメージは、この PC で作って demo-images/ に入れました（tools/demo/build_pi_images.sh）"
+else
+  echo "1. Pi のイメージを demo-images/ にコピーする（Pi で tools/pi/build_demo_images.sh のあと）"
+  echo "     scp '<ユーザー>@sdv-pi.local:sdv-demo-images/sdv-picarx-*' demo-images/"
+fi
 echo "2. Pi で次を実行する"
 if [ "$DUMMY" = 1 ]; then
   echo "     tools/pi/fota_provision.sh --server $ADDRESS --dummy-keys"
