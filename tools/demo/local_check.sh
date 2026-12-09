@@ -63,7 +63,12 @@ PUBLIC_KEY=$(printf '%s\n' "$KEYS" | awk '$1 == "public_key" {print $2}')
 printf 'demo %s\n' "$PUBLIC_KEY" > "$W/trusted-keys"; chmod 644 "$W/trusted-keys"
 cp demo-keys/mac.key "$W/mac.key"; chmod 600 "$W/mac.key"
 echo '{"schema":1,"steering":{"max_steer_angle_rad":0.35}}' > "$W/core.json"
-echo '{"vehicle":{"max_forward_power":0.3}}' > "$W/vehicle.json"
+cat > "$W/vehicle.json" <<'JSON'
+{"motor": {"left_forward_high": true, "right_forward_high": false, "minimum_duty": 0.0, "maximum_duty": 0.6},
+ "vehicle": {"max_drive_accel_mps2": 1.0, "max_steering_rad": 0.4, "max_steering_servo_degrees": 30.0,
+             "steering_center_degrees": 0.0, "steering_direction": 1.0, "max_forward_power": 0.3}}
+JSON
+cp "$W/vehicle.json" "$W/picarx-calib.json"
 
 # Server: same config, but the images and packages of this check.
 python3 - "$W" <<'PY'
@@ -77,7 +82,9 @@ agent = json.load(open("deploy/demo/agent.example.json"))
 agent.update(server_ws="ws://127.0.0.1:18090/", mac_key_file=f"{w}/mac.key", input_socket=f"{w}/input.sock",
              fota_state_root=f"{w}/state", health_program="/bin/true",
              health_socket=f"{w}/health.sock", core_config=f"{w}/core.json",
-             vehicle_config=f"{w}/vehicle.json", max_forward_power_ceiling=0.6)
+             vehicle_config=f"{w}/vehicle.json", max_forward_power_ceiling=0.6,
+             calibration_file=f"{w}/picarx-calib.json",
+             fota_trusted_keys=f"{w}/trusted-keys")
 json.dump(agent, open(f"{w}/agent.json", "w"))
 PY
 python3 - "$W" "$FOTA" "$PUBLIC_KEY" <<'PY'

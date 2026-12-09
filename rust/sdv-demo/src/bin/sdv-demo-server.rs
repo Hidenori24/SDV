@@ -15,9 +15,10 @@ use std::sync::mpsc::{self, Receiver, Sender};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime};
 
-use sdv_demo::protocol::{self, CarCommand, CarEvent, Step};
+use sdv_demo::protocol::{self, CarCommand, CarEvent, KeyFingerprints, Step};
 use sdv_demo::server::{
-    config_for_steer, drive_power_limits, tamper, DriveLimiter, UpdateGate, Variant, VersionCounter,
+    calibration_payload, config_for_steer, drive_power_limits, tamper, DriveLimiter, UpdateGate,
+    Variant, VersionCounter,
 };
 use serde::Deserialize;
 use serde_json::{json, Value};
@@ -312,6 +313,19 @@ fn hub(
     let mut gate = UpdateGate::new(Duration::from_secs(90));
     let mut car_active: Option<String> = None;
     let mut last_status: Option<String> = None;
+    // #232: what the screens compare with the car's own fingerprints. One Ed25519 key signs both
+    // Config and packages, so it stands for the car's Config key and its FOTA trust store alike.
+    let public = protocol::fingerprint(&sdv_sec::ed25519_public_key(&seed));
+    let keys = json!({
+        "type": "keys",
+        "server": KeyFingerprints {
+            mac: protocol::fingerprint(&mac_key),
+            config_public: public.clone(),
+            fota_trusted: vec![public],
+        },
+        "dummy": protocol::dummy_key_fingerprints(),
+    })
+    .to_string();
     let broadcast = |uis: &BTreeMap<u64, (Sender<String>, DriveLimiter)>, text: &str| {
         for (tx, _) in uis.values() {
             let _ = tx.send(text.to_owned());
@@ -333,6 +347,7 @@ fn hub(
             HubIn::UiJoin(id, tx) => {
                 let _ = tx.send(json!({"type": "car", "connected": session.is_some()}).to_string());
                 let _ = tx.send(json!({"type": "queue", "busy": gate.busy(now)}).to_string());
+                let _ = tx.send(keys.clone());
                 if let Some(status) = &last_status {
                     let _ = tx.send(status.clone());
                 }
@@ -423,7 +438,7 @@ fn hub(
                             );
                         }
                     }
-                    "install" | "config" | "power" => {
+                    "install" | "config" | "power" | "calibration" => {
                         if car.is_none() {
                             if let Some((tx, _)) = uis.get(&id) {
                                 let _ = tx.send(notice("車がつながっていません"));
@@ -460,6 +475,26 @@ fn hub(
                             thread::spawn(move || {
                                 let _ = tx.send(HubIn::Signed(job.run()));
                             });
+                        } else if kind == "calibration" {
+                            match calibration_payload(&op) {
+                                Ok(calibration_json) => {
+                                    let signature =
+                                        sdv_sec::ed25519_sign(&seed, calibration_json.as_bytes());
+                                    let command = CarCommand::SetCalibration {
+                                        calibration_json,
+                                        signature_hex: protocol::to_hex(&signature),
+                                    };
+                                    let _ = hub_tx.send(HubIn::Signed(Ok(command)));
+                                }
+                                Err(reason) => {
+                                    gate.finish();
+                                    broadcast(&uis, &notice(&format!("送りません: {reason}")));
+                                    broadcast(
+                                        &uis,
+                                        &json!({"type": "queue", "busy": false}).to_string(),
+                                    );
+                                }
+                            }
                         } else if kind == "power" {
                             let value = op
                                 .get("max_forward_power")
