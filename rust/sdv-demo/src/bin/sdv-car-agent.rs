@@ -19,7 +19,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use sdv_demo::agent::{self, InputSender, System, UpdateSettings};
-use sdv_demo::protocol::{self, CarCommand, CarEvent, Envelope};
+use sdv_demo::protocol::{self, CarCommand, CarEvent, Envelope, KeyFingerprints};
 use sdv_demo::relay::{input_packet, monotonic_ns, DriveRelay};
 use sdv_picarx::linux_ultrasonic::LinuxUltrasonic;
 use serde::Deserialize;
@@ -56,6 +56,13 @@ struct AgentConfig {
     /// The front ultrasonic sensor (#161). Without it, the speed is predicted from the commands only.
     #[serde(default)]
     ultrasonic: Option<UltrasonicConfig>,
+    /// sdv-fota's trust store, read only to show its keys' fingerprints on the screen (#232).
+    #[serde(default = "default_trusted_keys")]
+    fota_trusted_keys: PathBuf,
+}
+
+fn default_trusted_keys() -> PathBuf {
+    PathBuf::from("/etc/sdv-fota/trusted-keys")
 }
 
 #[derive(Deserialize)]
@@ -89,6 +96,9 @@ struct Shared {
     config_generation: u32,
     max_forward_power: Option<f32>,
     max_forward_power_ceiling: f32,
+    /// Fingerprints of the keys this agent uses, for the screen (#232). Read once at start:
+    /// fota_provision.sh restarts the agent when it changes them.
+    keys: KeyFingerprints,
 }
 
 struct RealSystem;
@@ -185,6 +195,14 @@ fn run() -> Result<(), String> {
         config_generation: 0,
         max_forward_power: agent::read_drive_power(&mut RealSystem, &settings),
         max_forward_power_ceiling: settings.max_forward_power_ceiling,
+        keys: KeyFingerprints {
+            mac: protocol::fingerprint(&key),
+            config_public: protocol::fingerprint(&public_key),
+            // Unreadable (not provisioned yet): shown as no trusted key.
+            fota_trusted: std::fs::read_to_string(&config.fota_trusted_keys)
+                .map(|text| protocol::trusted_key_fingerprints(&text))
+                .unwrap_or_default(),
+        },
     }));
     spawn_input_loop(Arc::clone(&shared), &config.input_socket)?;
     match config.ultrasonic.take() {
@@ -281,6 +299,7 @@ fn status_event(state: &Shared) -> CarEvent {
         max_forward_power_ceiling: Some(state.max_forward_power_ceiling),
         speed_source: Some(state.relay.speed_estimate().source.name().into()),
         range_m: state.relay.speed_estimate().range_m,
+        keys: Some(state.keys.clone()),
     }
 }
 

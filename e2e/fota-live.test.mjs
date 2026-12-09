@@ -118,3 +118,27 @@ test("the drive power limit shows the car's ceiling and is not sent above it", (
     const sent = await page.evaluate(() => window.__sent.filter((m) => m.op === "power"));
     assert.deepEqual(sent, [{ op: "power", max_forward_power: 0.45 }]);
   }));
+
+test("the key fingerprints of the PC and the car are compared, and dummy keys are named (#232)", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1);
+    const dummy = { mac: "aaaa0001", config_public: "bbbb0002", fota_trusted: ["bbbb0002"] };
+    await page.evaluate((dummy) => {
+      window.__ws.emit({ type: "car", connected: true });
+      window.__ws.emit({ type: "keys", server: { mac: "11111111", config_public: "22222222", fota_trusted: ["22222222"] }, dummy });
+      window.__ws.emit({ type: "status", active_version: "1.0.0", trial_version: null, driving: false, speed_estimate: 0, estop: false, config_generation: 0, updating: false,
+        keys: { mac: "99999999", config_public: "22222222", fota_trusted: ["33333333", "22222222"] } });
+    }, dummy);
+    assert.match(await text(page, "#keyMacOk"), /違う/);
+    assert.match(await text(page, "#keyConfigOk"), /同じ/);
+    assert.match(await text(page, "#keyFotaOk"), /同じ/, "any trusted key that matches the PC's is enough");
+    assert.match(await text(page, "#keyMsg"), /--dummy-keys/);
+
+    await page.evaluate((dummy) => {
+      window.__ws.emit({ type: "keys", server: dummy, dummy });
+      window.__ws.emit({ type: "status", active_version: "1.0.0", trial_version: null, driving: false, speed_estimate: 0, estop: false, config_generation: 0, updating: false, keys: dummy });
+    }, dummy);
+    assert.match(await text(page, "#keyMacOk"), /同じ/);
+    assert.match(await text(page, "#keyMacCar"), /ダミー/);
+    assert.match(await text(page, "#keyMsg"), /台の上/);
+  }));

@@ -128,6 +128,7 @@ tools/demo/local_check.sh
 | 「出力の上限の署名が合いません」 | 同じく、Pi の `agent.json` の `config_public_key_hex` と PC の鍵が違う。台の上なら、両方で `--dummy-keys` にするのが早い |
 | 「署名できません: … がありません」 | PC の `demo-images/` にイメージが無い。Pi の `~/sdv-demo-images/sdv-picarx-*` を `scp` で持ってくる |
 | 「パッケージを取れません: curl failed: exit status: 7」 | `demo-server.json` の `public_base_url` が `localhost` など。Pi から見た PC の IP にして、サーバを起動し直す（起動時にも注意が出る） |
+| 画面の「5. 鍵」に ✗ がある | その行の鍵が PC と車で違う。✗ の行の操作は車が拒否する（MAC → 運転と指示が BadMac、署名 → Config・出力の上限・FW の更新が「署名が合いません」）。台の上なら、両方で `--dummy-keys` にするのが早い |
 | 「指示を拒否しました（BadMac）」 | Pi の `/etc/sdv-demo/mac.key` と PC の `demo-keys/mac.key` が違う（`sdv-demo-server` を動かしたフォルダの `demo-keys/` が使われる）。両方で `sha256sum` を比べ、違えば PC の値を Pi に書いて `sudo systemctl restart sdv-car-agent` |
 | `sdv-fota-launcher` が `chown ... Operation not permitted` で起動しない、または `cannot bind vehicle health socket: Permission denied` をくり返す | 古い `sdv-fota-launcher.service`。`git pull` して `fota_provision.sh` を打ち直す（`/run/sdv-picarx` を tmpfiles で作る版） |
 | 再起動のあと「/var/lib/sdv-fota is not mounted」 | ファイルをループデバイスにする形で、つなぎ直しのユニットが無い。`git pull` して `fota_provision.sh` を打ち直す（`sdv-fota-loop.service` が入る） |
