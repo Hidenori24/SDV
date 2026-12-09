@@ -12,7 +12,7 @@ use crate::bus::{
 };
 use crate::config::Config;
 use crate::failsafe::{self, FailsafeParams};
-use crate::model::VehicleState;
+use crate::model::{GearParams, GearState, VehicleState};
 use crate::rte::{ActuatorCmd, DriverInput, Rte, Safety};
 use crate::swc::{BrakeSwc, EngineSwc, SafetySwc, SteeringSwc};
 
@@ -230,6 +230,12 @@ impl VehicleRuntime {
         self.tick
     }
 
+    /// The gear selection held by the VCU task (ADR-0007): the engaged gear, which drives only
+    /// while it equals the requested gear in the `DriverInput` passed to `step_10ms`.
+    pub fn gear(&self) -> GearState {
+        self.vcu.rte.gear
+    }
+
     /// Execute one 10 ms cycle of virtual ECU tasks.
     ///
     /// The order matches the Rust simulation: VCU transmit, Engine/Brake/Steering tasks,
@@ -299,9 +305,10 @@ impl VehicleRuntime {
         let tick = self.tick;
         self.vcu.rte.input = input;
         if self.vcu.enabled {
+            let input = self.vcu.rte.select_gear(ECU_STEP_S, &GearParams::default());
             self.bus.send(tick, Frame::Safety(self.vcu.rte.safety));
             if tick % 2 == 1 {
-                self.bus.send(tick, Frame::DriverInput(self.vcu.rte.input));
+                self.bus.send(tick, Frame::DriverInput(input));
             }
         }
         self.deliver_to_ecus()
@@ -399,6 +406,7 @@ mod tests {
                 throttle: 0.5,
                 brake: 0.25,
                 steer: 0.1,
+                ..DriverInput::default()
             }),
         ];
         for (ecu, alive_index) in [
@@ -469,6 +477,7 @@ mod tests {
             throttle: 0.5,
             brake: 0.25,
             steer: 0.1,
+            ..DriverInput::default()
         };
 
         for _ in 0..200 {
@@ -502,6 +511,7 @@ mod tests {
                 throttle: if cycle % 60 < 30 { 0.4 } else { 0.0 },
                 brake: if cycle % 60 < 30 { 0.0 } else { 0.2 },
                 steer: if cycle % 40 < 20 { 0.1 } else { -0.1 },
+                ..DriverInput::default()
             };
             let state = VehicleState {
                 t: cycle as f32 * ECU_STEP_S,
@@ -586,6 +596,7 @@ mod tests {
             throttle: 0.5,
             brake: 0.25,
             steer: 0.1,
+            ..DriverInput::default()
         };
 
         for _ in 0..120 {
@@ -597,5 +608,37 @@ mod tests {
         assert!(output.command.brake_decel_cmd > 0.0);
         assert_ne!(output.command.steer_angle_cmd, 0.0);
         assert_eq!(output.safety.system_state, SystemState::Degraded);
+    }
+
+    #[test]
+    fn the_vcu_task_selects_the_gear_and_reverse_drives_backwards() {
+        use crate::model::{Gear, VehicleState};
+        let mut runtime = VehicleRuntime::default();
+        let reverse = DriverInput {
+            throttle: 0.5,
+            gear: Gear::R,
+            ..DriverInput::default()
+        };
+        let mut output = runtime.step_10ms(reverse, VehicleState::default(), true);
+        for _ in 0..3 {
+            output = runtime.step_10ms(reverse, VehicleState::default(), true);
+        }
+        assert_eq!(runtime.gear().gear, Gear::R);
+        assert!(output.command.drive_accel_cmd < 0.0);
+
+        // Rolling backwards, D waits and nothing drives.
+        let rolling_back = VehicleState {
+            v: -0.3,
+            ..VehicleState::default()
+        };
+        let forward = DriverInput {
+            gear: Gear::D,
+            ..reverse
+        };
+        for _ in 0..4 {
+            output = runtime.step_10ms(forward, rolling_back, true);
+        }
+        assert_eq!(runtime.gear().gear, Gear::R);
+        assert_eq!(output.command.drive_accel_cmd, 0.0);
     }
 }

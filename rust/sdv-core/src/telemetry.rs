@@ -146,6 +146,7 @@ mod tests {
                 throttle: 0.4,
                 brake: 0.0,
                 steer: -0.25,
+                ..DriverInput::default()
             },
             vehicle: VehicleState {
                 t: 1.5,

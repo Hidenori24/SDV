@@ -167,6 +167,7 @@ mod tests {
                     throttle: 0.3,
                     brake: 0.0,
                     steer: 0.5,
+                    ..DriverInput::default()
                 },
                 vehicle: Default::default(),
                 estop: false,

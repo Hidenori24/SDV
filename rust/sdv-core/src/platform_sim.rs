@@ -83,6 +83,7 @@ mod tests {
             throttle: 0.5,
             brake: 0.1,
             steer: 0.2,
+            ..DriverInput::default()
         };
         executor.platform_mut().set_driver_input(input);
         *reference.input_mut() = input;

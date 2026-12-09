@@ -4,7 +4,7 @@
 //! (10 ms ticks). With zero delay a frame sent in a tick is delivered in the same tick,
 //! at the next `deliver()` call.
 
-use crate::model::VehicleState;
+use crate::model::{Gear, VehicleState};
 use crate::rte::{DriverInput, Rte, Safety, SystemState};
 
 /// A participant on the bus. `Plant` is the physical world (not an ECU).
@@ -43,7 +43,8 @@ pub enum Frame {
 }
 
 /// Versioned wire format for transferring one bus frame without allocation.
-pub const FRAME_WIRE_VERSION: u8 = 1;
+/// Version 2 added the gear to DriverInput (ADR-0007).
+pub const FRAME_WIRE_VERSION: u8 = 2;
 /// Capacity required by `Frame::encode_wire`: header + largest payload + CRC32.
 pub const FRAME_WIRE_MAX_SIZE: usize = 39;
 const FRAME_WIRE_MAGIC: [u8; 4] = *b"SDVW";
@@ -58,7 +59,7 @@ const FRAME_KIND_CMD_DRIVE: u8 = 5;
 const FRAME_KIND_CMD_BRAKE: u8 = 6;
 const FRAME_KIND_CMD_STEER: u8 = 7;
 
-const DRIVER_INPUT_PAYLOAD_SIZE: usize = 12;
+const DRIVER_INPUT_PAYLOAD_SIZE: usize = 13;
 const SAFETY_PAYLOAD_SIZE: usize = 2;
 const ALIVE_PAYLOAD_SIZE: usize = 9;
 const VEHICLE_STATE_PAYLOAD_SIZE: usize = 28;
@@ -174,6 +175,7 @@ impl Frame {
                 put_f32(payload, 0, input.throttle);
                 put_f32(payload, 4, input.brake);
                 put_f32(payload, 8, input.steer);
+                payload[12] = input.gear as u8;
             }
             Frame::Safety(safety) => {
                 payload[0] = u8::from(safety.estop);
@@ -257,6 +259,12 @@ impl Frame {
                 throttle: read_f32(payload, 0)?,
                 brake: read_f32(payload, 4)?,
                 steer: read_f32(payload, 8)?,
+                gear: match payload[12] {
+                    0 => Gear::N,
+                    1 => Gear::D,
+                    2 => Gear::R,
+                    _ => return Err(FrameWireError::InvalidEnum),
+                },
             })),
             FRAME_KIND_SAFETY => {
                 let estop = match payload[0] {
@@ -359,6 +367,7 @@ mod frame_wire_tests {
                 throttle: 0.5,
                 brake: 0.25,
                 steer: -0.75,
+                gear: crate::model::Gear::R,
             }),
             Frame::Safety(Safety {
                 estop: true,
@@ -416,6 +425,14 @@ mod frame_wire_tests {
 
         bytes[FRAME_WIRE_HEADER_SIZE] = 0;
         bytes[FRAME_WIRE_HEADER_SIZE + 1] = 3;
+        update_checksum(&mut bytes[..length]);
+        assert_eq!(
+            Frame::decode_wire(&bytes[..length]),
+            Err(FrameWireError::InvalidEnum)
+        );
+
+        let (mut bytes, length) = encode(Frame::DriverInput(DriverInput::default()));
+        bytes[FRAME_WIRE_HEADER_SIZE + 12] = 3;
         update_checksum(&mut bytes[..length]);
         assert_eq!(
             Frame::decode_wire(&bytes[..length]),
@@ -520,6 +537,7 @@ mod frame_wire_tests {
                 throttle: 0.0,
                 brake: 0.0,
                 steer: f32::NEG_INFINITY,
+                ..DriverInput::default()
             })
             .encode_wire(&mut output),
             Err(FrameWireError::NonFiniteValue)

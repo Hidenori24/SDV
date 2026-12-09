@@ -205,6 +205,10 @@ impl Sim {
     pub fn safety(&self) -> Safety {
         self.vcu.rte.safety
     }
+    /// The engaged gear as selected by the VCU (ADR-0007); `input().gear` is the requested one.
+    pub fn gear(&self) -> Gear {
+        self.vcu.rte.gear.gear
+    }
     pub fn set_use_scenario(&mut self, on: bool) {
         self.use_scenario = on;
     }
@@ -341,9 +345,10 @@ impl Sim {
             ecu_rte.rx_age.safety = ecu_rte.rx_age.safety.saturating_add(1);
         }
         if !self.vcu.stalled {
+            let input = self.vcu.rte.select_gear(dt, &GearParams::default());
             self.bus.send(i, Frame::Safety(self.vcu.rte.safety));
             if i % 2 == 1 {
-                self.bus.send(i, Frame::DriverInput(self.vcu.rte.input));
+                self.bus.send(i, Frame::DriverInput(input));
             }
         }
         self.deliver();

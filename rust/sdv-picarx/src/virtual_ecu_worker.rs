@@ -467,6 +467,7 @@ mod tests {
                 throttle,
                 brake: 0.0,
                 steer: 0.1,
+                ..DriverInput::default()
             }),
         ]
     }
