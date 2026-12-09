@@ -34,6 +34,16 @@ struct Run {
 /// Drive with `throttle(t)`. `wheels_on_ground` false: the plant does not move (tyres in the air)
 /// while the commands and the prediction behave as if it did.
 fn run(seconds: f32, throttle: impl Fn(f32) -> f32, wheels_on_ground: bool) -> Run {
+    run_from(0.0, seconds, throttle, wheels_on_ground)
+}
+
+/// Like `run`, starting at `start_x`. A negative throttle reverses (gear R, ADR-0007).
+fn run_from(
+    start_x: f32,
+    seconds: f32,
+    throttle: impl Fn(f32) -> f32,
+    wheels_on_ground: bool,
+) -> Run {
     let (engine, brake, vehicle) = (
         EngineParams::default(),
         BrakeParams::default(),
@@ -42,7 +52,10 @@ fn run(seconds: f32, throttle: impl Fn(f32) -> f32, wheels_on_ground: bool) -> R
             ..VehicleParams::default()
         },
     );
-    let mut s = VehicleState::default();
+    let mut s = VehicleState {
+        x: start_x,
+        ..VehicleState::default()
+    };
     let mut est = SpeedEstimator::new(SpeedParams::default());
     let mut noise = Noise(7);
     let mut out = Run {
@@ -55,8 +68,8 @@ fn run(seconds: f32, throttle: impl Fn(f32) -> f32, wheels_on_ground: bool) -> R
         let t = i as f32 * DT;
         let th = throttle(t);
         if wheels_on_ground {
-            let drive = compute_drive_accel(th, false, &engine);
-            let br = compute_brake_decel(if th > 0.0 { 0.0 } else { 0.3 }, false, &brake);
+            let drive = compute_drive_accel(th.abs(), false, &engine) * th.signum();
+            let br = compute_brake_decel(if th != 0.0 { 0.0 } else { 0.3 }, false, &brake);
             s = step_vehicle(&s, DT, drive, br, 0.0, false, &vehicle);
         }
         let now_ns = (t * 1e9) as u64;
@@ -143,4 +156,17 @@ fn moving_is_not_called_standing_still() {
             "at {v} m/s the car must not count as standing"
         );
     }
+}
+
+#[test]
+fn reversing_away_from_the_wall_reads_negative() {
+    // Start 0.6 m from the wall and reverse: the distance grows.
+    let r = run_from(WALL_X_M - 0.6, 1.5, |_| -0.3, true);
+    let (v, source) = *r.estimate.last().unwrap();
+    let true_v = *r.true_v.last().unwrap();
+    assert!(true_v < -0.3, "the plant reversed: {true_v}");
+    assert_eq!(source, SpeedSource::Measured);
+    assert!((v - true_v).abs() < 0.1, "estimate {v}, true {true_v}");
+    // Never reads as moving forwards while reversing.
+    assert!(r.estimate.iter().all(|(v, _)| *v <= 0.0));
 }
