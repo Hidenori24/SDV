@@ -142,3 +142,31 @@ test("the key fingerprints of the PC and the car are compared, and dummy keys ar
     assert.match(await text(page, "#keyMacCar"), /ダミー/);
     assert.match(await text(page, "#keyMsg"), /台の上/);
   }));
+
+test("the car's diagnostics show why it does not drive (#233)", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1);
+    const base = { type: "status", active_version: "1.0.0", trial_version: null, driving: false, speed_estimate: 0, estop: false, config_generation: 0, updating: false };
+    await page.evaluate((base) => {
+      window.__ws.emit({ type: "car", connected: true });
+      window.__ws.emit({ ...base, diagnostics: {
+        launcher: "activating", launcher_restarts: 17,
+        launcher_log: ["sdv-picarx: cannot bind vehicle health socket: Permission denied (os error 13)"],
+        vehicle_ready: false, data_volume: null, socket_dir_owner: "root", socket_dir_entries: [] } });
+    }, base);
+    assert.match(await text(page, "#diagLauncher"), /activating（再起動 17 回）/);
+    assert.match(await text(page, "#diagVehicle"), /応答なし/);
+    assert.match(await text(page, "#diagVolume"), /マウントされていません/);
+    assert.match(await text(page, "#diagSockets"), /持ち主 root/);
+    assert.match(await text(page, "#diagMsg"), /sdv-app のはず/);
+    assert.match(await text(page, "#diagLog"), /Permission denied/);
+    assert.equal(await page.locator("#diagLog").isVisible(), true, "the log shows while something is wrong");
+
+    await page.evaluate((base) => window.__ws.emit({ ...base, diagnostics: {
+      launcher: "active", launcher_restarts: 0, launcher_log: ["old line"], vehicle_ready: true,
+      data_volume: "/dev/loop0", socket_dir_owner: "sdv-app", socket_dir_entries: ["health.sock", "input.sock", "workers"] } }), base);
+    assert.match(await text(page, "#diagLauncher"), /^active$/);
+    assert.match(await text(page, "#diagSockets"), /health\.sock・input\.sock/);
+    assert.equal(await text(page, "#diagMsg"), "");
+    assert.equal(await page.locator("#diagLog").isVisible(), false, "no log while all is well");
+  }));

@@ -20,6 +20,7 @@ button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid va
 #timeline{list-style:none;padding:0;margin:10px 0 0;display:grid;gap:6px}#timeline li{border:1px solid var(--line);border-radius:8px;padding:7px 10px;font-size:13px}#timeline li b{margin-right:6px}#timeline li.committed,#timeline li.healthy{border-color:var(--ok);background:var(--ok-soft)}#timeline li.rolled_back,#timeline li.trial{border-color:var(--warn);background:var(--warn-soft)}#timeline li.rejected{border-color:var(--bad);background:var(--bad-soft)}
 input[type=number]{font:inherit;width:90px;padding:8px;border:1px solid var(--line);border-radius:8px;background:var(--panel);color:var(--ink)}.msg{font-size:13px;min-height:20px;white-space:pre-wrap;margin-top:8px}.msg.err{color:var(--bad)}.notice{background:var(--warn-soft);border-radius:9px;padding:8px 12px;font-size:13px;margin-top:10px;min-height:0}.notice:empty{display:none}
 table.keys{width:100%;border-collapse:collapse;font-size:13px}table.keys th,table.keys td{border-bottom:1px solid var(--line);padding:6px 4px;text-align:left}table.keys td{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}table.keys td.ok{color:var(--ok);font-family:inherit}table.keys td.bad{color:var(--bad);font-family:inherit;font-weight:700}
+table.diag td{font-family:inherit}pre.log{font:12px/1.5 ui-monospace,SFMono-Regular,Menlo,monospace;background:var(--bg);border:1px solid var(--line);border-radius:8px;padding:8px;margin:8px 0 0;white-space:pre-wrap;word-break:break-all;max-height:160px;overflow:auto}
 label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-size:13px;width:220px;padding:4px 8px;border:1px solid var(--line);border-radius:7px;background:var(--panel);color:var(--ink)}
 @media(max-width:780px){.grid{grid-template-columns:1fr}.metrics{grid-template-columns:repeat(2,1fr)}}
 </style>
@@ -107,6 +108,21 @@ label.addr{font-size:13px;color:var(--sub)}label.addr input{font:inherit;font-si
         </tbody>
       </table>
       <div id="keyMsg" class="msg"></div>
+    </section>
+
+    <section class="card">
+      <h2>6. 車の診断</h2>
+      <p class="sub">車のエージェントが、数秒ごとに自分の下のサービスを見て送ってきます。車が動かないときは、まずここを見ます。</p>
+      <table class="keys diag">
+        <tbody>
+          <tr><th>launcher</th><td id="diagLauncher">—</td></tr>
+          <tr><th>車両アプリ</th><td id="diagVehicle">—</td></tr>
+          <tr><th>データ領域</th><td id="diagVolume">—</td></tr>
+          <tr><th>ソケットの置き場</th><td id="diagSockets">—</td></tr>
+        </tbody>
+      </table>
+      <div id="diagMsg" class="msg"></div>
+      <pre id="diagLog" class="log" hidden></pre>
     </section>
   </div>
 </main>

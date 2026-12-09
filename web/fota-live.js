@@ -57,6 +57,7 @@ function onMessage(m) {
     if (m.type === "status") carKeys = m.keys ?? null;
     renderKeys();
   }
+  if (m.type === "status") renderDiagnostics(m.diagnostics ?? null);
   render();
 }
 
@@ -92,6 +93,45 @@ function renderKeys() {
   if (usesDummy) messages.push("ダミーの鍵（リポジトリに載っていて、だれでも使える鍵）です。タイヤを浮かせた台の上だけで使ってください。");
   $("keyMsg").textContent = messages.join("\n");
   $("keyMsg").className = "msg" + (mismatch ? " err" : "");
+}
+
+// ---------------------------------------------------------------- car diagnostics (#233)
+function diagCell(id, text, ok) {
+  const cell = $(id);
+  cell.textContent = text;
+  cell.className = ok === null ? "" : ok ? "ok" : "bad";
+}
+
+function renderDiagnostics(d) {
+  if (!d) {
+    for (const id of ["diagLauncher", "diagVehicle", "diagVolume", "diagSockets"]) diagCell(id, "—", null);
+    $("diagMsg").textContent = carConnected ? "車が診断を送ってきません（古い車のエージェント）。" : "";
+    $("diagLog").hidden = true;
+    return;
+  }
+  const hints = [];
+  const launcherOk = d.launcher === "active";
+  const restarts = typeof d.launcher_restarts === "number" && d.launcher_restarts > 0 ? `（再起動 ${d.launcher_restarts} 回）` : "";
+  diagCell("diagLauncher", d.launcher ? `${d.launcher}${restarts}` : "不明", d.launcher ? launcherOk : null);
+  if (d.launcher && !launcherOk) hints.push("launcher が動いていません。下のログに理由が出ています。");
+
+  diagCell("diagVehicle", d.vehicle_ready === true ? "READY" : d.vehicle_ready === false ? "応答なし（NOT READY）" : "不明", d.vehicle_ready ?? null);
+
+  diagCell("diagVolume", d.data_volume ? `マウント済み（${d.data_volume}）` : "マウントされていません", !!d.data_volume);
+  if (!d.data_volume) hints.push("/var/lib/sdv-fota がマウントされていません。再起動のあとなら、git pull して fota_provision.sh を打ち直すと、つなぎ直しのユニット（sdv-fota-loop）が入ります。");
+
+  const entries = d.socket_dir_entries ?? [];
+  const sockets = ["health.sock", "input.sock"].filter((name) => entries.includes(name));
+  const ownerOk = d.socket_dir_owner === "sdv-app";
+  const owner = d.socket_dir_owner ? `持ち主 ${d.socket_dir_owner}` : "フォルダが無い";
+  diagCell("diagSockets", `${owner}、${sockets.length ? sockets.join("・") : "ソケットなし"}`, d.socket_dir_owner ? ownerOk && sockets.length === 2 : false);
+  if (d.socket_dir_owner && !ownerOk) hints.push(`/run/sdv-picarx の持ち主が ${d.socket_dir_owner} です（sdv-app のはず）。git pull して fota_provision.sh を打ち直すと直ります。`);
+
+  $("diagMsg").textContent = hints.join("\n");
+  $("diagMsg").className = "msg" + (hints.length ? " err" : "");
+  const log = d.launcher_log ?? [];
+  $("diagLog").textContent = log.join("\n");
+  $("diagLog").hidden = log.length === 0 || launcherOk && d.vehicle_ready === true;
 }
 
 function addStep(step, detail) {

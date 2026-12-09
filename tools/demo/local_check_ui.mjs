@@ -40,6 +40,10 @@ check("the PC and the car report the same key fingerprints (#232)",
     && carKeys.fota_trusted.includes(keys.server.fota_trusted[0]),
   JSON.stringify({ server: keys?.server, car: carKeys }));
 
+const diagnosed = await waitFor((m) => m.type === "status" && m.diagnostics, 8000);
+check("the car reports its diagnostics (#233)", !!diagnosed && Array.isArray(diagnosed.diagnostics.socket_dir_entries),
+  JSON.stringify(diagnosed?.diagnostics));
+
 // driving: held for 300 ms, then let go
 for (let i = 0; i < 6; i++) { send({ op: "drive", throttle: 0.3, steer: 0.2, estop: false }); await sleep(50); }
 const driving = lastInput();
