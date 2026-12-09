@@ -169,7 +169,8 @@ impl Config {
 
     /// Largest steering angle that takes effect at speed `v`: `min(max steer, atan(L * mu * g / v^2))`.
     pub fn max_steer_at_speed(&self, v: f32) -> f32 {
-        if v <= 0.0 {
+        let v = v.abs(); // backwards too (ADR-0007)
+        if v == 0.0 {
             return self.vehicle_spec.max_steer_angle_rad;
         }
         let a = (self.physics.tire_friction_mu * self.physics.gravity_mps2).max(1e-3);

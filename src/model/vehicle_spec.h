@@ -58,7 +58,8 @@ inline Derived Derive(const VehicleSpec& spec, const Physics& phys)
  */
 inline float MaxSteerAtSpeed(float v, const VehicleSpec& spec, const Physics& phys)
 {
-  if (v <= 0.0f) return spec.max_steer_angle_rad;
+  v = std::fabs(v);  // backwards too (ADR-0007)
+  if (v == 0.0f) return spec.max_steer_angle_rad;
   const float L = std::max(spec.wheelbase_m, 1e-3f);
   const float a_lat_max = std::max(phys.tire_friction_mu * phys.gravity_mps2, 1e-3f);
   return std::min(spec.max_steer_angle_rad, std::atan(L * a_lat_max / (v * v)));

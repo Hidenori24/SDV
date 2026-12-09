@@ -12,6 +12,7 @@
 
 #include "model/brake_model.h"
 #include "model/engine_model.h"
+#include "model/gear_model.h"
 #include "model/safety_logic.h"
 #include "model/steering_model.h"
 #include "model/vehicle_spec.h"
@@ -51,6 +52,13 @@ Model::VehicleState State(const json& v)
   s.t = F(v.at("t")); s.x = F(v.at("x")); s.y = F(v.at("y")); s.yaw = F(v.at("yaw"));
   s.v = F(v.at("v")); s.yaw_rate = F(v.at("yaw_rate")); s.wheel_omega = F(v.at("wheel_omega"));
   return s;
+}
+
+Model::Gear GearOf(const json& v)
+{
+  const std::string g = v.get<std::string>();
+  REQUIRE((g == "N" || g == "D" || g == "R"));
+  return g == "D" ? Model::Gear::D : g == "R" ? Model::Gear::R : Model::Gear::N;
 }
 
 Model::VehicleSpec Spec(const json& v)
@@ -176,3 +184,25 @@ TEST_CASE("Model vectors: watchdog")
     CHECK(Model::ComputeSafetyState(hb) == want);
   }
 }
+
+TEST_CASE("Model vectors: gear selection and geared drive")
+{
+  const json v = Vectors();
+  const json& tol = v.at("tolerance");
+  for (const auto& c : Cases(v, "gear")) {
+    Model::GearParams p;
+    p.switch_hold_s = F(c.at("params").at("switch_hold_s"));
+    p.stopped_speed_mps = F(c.at("params").at("stopped_speed_mps"));
+    const Model::GearState s{GearOf(c.at("state").at("gear")), F(c.at("state").at("stopped_for_s"))};
+    const auto got = Model::StepGear(s, GearOf(c.at("request")), F(c.at("v")), c.at("estop"), F(c.at("dt")), p);
+    const std::string name = c.at("name");
+    INFO(name);
+    CHECK(got.gear == GearOf(c.at("expect").at("gear")));
+    Close(name, "stopped_for_s", got.stopped_for_s, c.at("expect").at("stopped_for_s"), tol);
+  }
+  for (const auto& c : Cases(v, "geared_drive")) {
+    Close(c.at("name"), "drive",
+          Model::GearedDriveAccel(F(c.at("drive")), GearOf(c.at("gear")), GearOf(c.at("request"))), c.at("expect"), tol);
+  }
+}
+
