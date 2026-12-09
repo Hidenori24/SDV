@@ -33,6 +33,16 @@ const status = () => [...messages].reverse().find((m) => m.type === "status");
 
 check("the car is connected", !!(await waitFor((m) => m.type === "car" && m.connected, 5000)));
 check("the car reports its status", !!(await waitFor((m) => m.type === "status", 5000)));
+const keys = messages.find((m) => m.type === "keys");
+const carKeys = status()?.keys;
+check("the PC and the car report the same key fingerprints (#232)",
+  !!keys && !!carKeys && keys.server.mac === carKeys.mac && keys.server.config_public === carKeys.config_public
+    && carKeys.fota_trusted.includes(keys.server.fota_trusted[0]),
+  JSON.stringify({ server: keys?.server, car: carKeys }));
+
+const diagnosed = await waitFor((m) => m.type === "status" && m.diagnostics, 8000);
+check("the car reports its diagnostics (#233)", !!diagnosed && Array.isArray(diagnosed.diagnostics.socket_dir_entries),
+  JSON.stringify(diagnosed?.diagnostics));
 
 // driving: held for 300 ms, then let go
 for (let i = 0; i < 6; i++) { send({ op: "drive", throttle: 0.3, steer: 0.2, estop: false }); await sleep(50); }
@@ -72,6 +82,21 @@ await waitFor((m) => m.type === "status" && m.max_forward_power === 0.45, 5000);
 check("the car reports the new limit", status()?.max_forward_power === 0.45, String(status()?.max_forward_power));
 r = await update({ op: "power", max_forward_power: 0.9 });
 check("a drive power limit above the car's ceiling is refused by the car", r.end?.step === "rejected", r.end?.detail);
+
+await waitFor((m) => m.type === "status", 5000);
+check("the car reports its calibration", status()?.calibration?.steering_center_degrees === 0 && status()?.calibration?.right_forward_high === false,
+  JSON.stringify(status()?.calibration));
+const calibration = { steering_center_degrees: -3, max_steering_servo_degrees: 25, steering_direction: 1,
+  left_forward_high: false, right_forward_high: true };
+r = await update({ op: "calibration", ...calibration });
+check("a calibration in range commits and is written back to the calibration file",
+  r.end?.step === "committed" && /にも書きました/.test(r.end?.detail), r.steps.join(" → ") + " / " + r.end?.detail);
+await waitFor((m) => m.type === "status" && m.calibration?.steering_center_degrees === -3, 5000);
+check("the car reports the new calibration", status()?.calibration?.max_steering_servo_degrees === 25, JSON.stringify(status()?.calibration));
+r = await update({ op: "calibration", ...calibration, steering_center_degrees: 80 });
+check("a calibration out of range is refused by the car", r.end?.step === "rejected", r.end?.detail);
+r = await update({ op: "calibration", ...calibration, steering_direction: 0 }, 3000);
+check("a calibration with a bad direction is not sent", r.end?.type === "notice", r.end?.text);
 
 send({ op: "drive", throttle: 0, steer: 0, estop: true });
 await sleep(300);

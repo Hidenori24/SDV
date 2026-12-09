@@ -138,3 +138,8 @@ RESULT: OK
 - そのあと、launcher の本体が `status=1` で終わった。中の車両アプリが `cannot bind vehicle health socket: Permission denied` で落ちていた。`RuntimeDirectory=` のフォルダは、systemd がコマンドを起動するたびに `User=`（root）の持ち物へ戻すので、`ExecStartPre` の `chown` が本体の起動時に消されていた。`/run/sdv-picarx` は `RuntimeDirectory=` をやめた
 - 次に、起動前に `rm -rf /run/sdv-picarx` する形にしたら、`Device or resource busy` で失敗した。ホストにはマウントも残ったプロセスも無かった。`+` 付きのコマンドもサービスの名前空間の中で動き、そこでは `ReadWritePaths=` でこのフォルダがマウント点になっている、と見ている。フォルダは起動時に tmpfiles（`deploy/tmpfiles/sdv-picarx.conf`）で `sdv-app` の持ち物として作り、launcher は中身だけを消す形にした
 - PC のサーバとつながったあと、画面に「指示を拒否しました（BadMac）」が並んだ。PC と Pi の MAC の鍵が違うときの表示
+- `/run/sdv-picarx` を tmpfiles で作る版にしたあと、launcher が動き、**画面から車が動いた**（タイヤを浮かせて）
+- 前後が逆だった（左右のモーターの向きが両方とも逆）。ステアの振れ幅も小さかった（較正のときの小さい値のまま）。`set.py` で `motor.left_forward_high false`・`motor.right_forward_high true`・`vehicle.max_steering_servo_degrees 25` にして直った。前輪は中立でもかなり横にずれていた（`steering_center_degrees` を合わせる。画面から較正できるようにする: #235）
+- 署名が `sdv-fota-sign: No such file or directory` で失敗した。PC の `demo-images/` にイメージが無かった（Pi から `scp` していなかった）。サーバは、イメージが無いことをそのまま言うようにした
+- 車がパッケージを取れなかった（`curl failed: exit status: 7`）。`demo-server.json` の `public_base_url` が `http://localhost:8080` だった。サーバは起動時に注意を出すようにした
+- 鍵の写し間違いが続いたので、台の上で使うダミーの鍵（`--dummy-keys`）を足した。実機ではまだ試していない

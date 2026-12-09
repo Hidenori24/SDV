@@ -125,6 +125,30 @@ pub fn drive_power_limits(max_forward_power: f64) -> Result<String, String> {
     Ok(serde_json::json!({"max_forward_power": max_forward_power}).to_string())
 }
 
+/// The signed message for a calibration (`SetCalibration`): exactly the fields of
+/// [`crate::agent::CALIBRATION_FIELDS`], numbers or booleans as the car expects. The car checks
+/// the ranges the way the vehicle host does; here only the shape, so the screen hears early.
+pub fn calibration_payload(op: &serde_json::Value) -> Result<String, String> {
+    let mut out = serde_json::Map::new();
+    for (section, field) in crate::agent::CALIBRATION_FIELDS {
+        let value = &op[field];
+        let ok = if section == "motor" {
+            value.is_boolean()
+        } else {
+            value.as_f64().is_some_and(f64::is_finite)
+        };
+        if !ok {
+            return Err(format!("{field} がありません、または型が違います"));
+        }
+        out.insert(field.into(), value.clone());
+    }
+    let direction = op["steering_direction"].as_f64().unwrap_or(0.0);
+    if direction != 1.0 && direction != -1.0 {
+        return Err(format!("ステアの向きは 1 か -1 です（{direction}）"));
+    }
+    Ok(serde_json::Value::Object(out).to_string())
+}
+
 /// Change the last byte (inside the signed image), so the signature no longer matches.
 pub fn tamper(package: &[u8]) -> Vec<u8> {
     let mut out = package.to_vec();
@@ -161,6 +185,36 @@ impl DriveLimiter {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn calibration_payload_keeps_only_the_calibration_fields() {
+        let op = serde_json::json!({
+            "op": "calibration",
+            "steering_center_degrees": -3.0,
+            "max_steering_servo_degrees": 25.0,
+            "steering_direction": 1.0,
+            "left_forward_high": false,
+            "right_forward_high": true,
+            "maximum_duty": 1.0,
+        });
+        let payload: serde_json::Value =
+            serde_json::from_str(&calibration_payload(&op).unwrap()).unwrap();
+        assert_eq!(payload.as_object().unwrap().len(), 5);
+        assert_eq!(payload["steering_center_degrees"], -3.0);
+        assert_eq!(payload["right_forward_high"], true);
+
+        let mut bad = op.clone();
+        bad["left_forward_high"] = serde_json::json!(1);
+        assert!(calibration_payload(&bad).is_err());
+        let mut bad = op.clone();
+        bad["steering_direction"] = serde_json::json!(0.5);
+        assert!(calibration_payload(&bad).is_err());
+        let mut bad = op;
+        bad.as_object_mut()
+            .unwrap()
+            .remove("max_steering_servo_degrees");
+        assert!(calibration_payload(&bad).is_err());
+    }
 
     #[test]
     fn drive_power_limits_are_a_number_in_zero_to_one() {

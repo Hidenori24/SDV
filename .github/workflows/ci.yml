@@ -159,6 +159,8 @@ jobs:
           for crate in sdv-sec sdv-core sdv-fota sdv-picarx sdv-twin; do
             cargo build --release --target aarch64-unknown-linux-gnu --manifest-path rust/$crate/Cargo.toml
           done
+      - name: The PC's cross-build of the demo images (tools/demo/build_pi_images.sh, #236)
+        run: tools/demo/build_pi_images.sh --out "$RUNNER_TEMP/demo-images"
       - name: Test under qemu-user (sdv-sec, sdv-core, sdv-twin)
         run: |
           for crate in sdv-sec sdv-core sdv-twin; do
