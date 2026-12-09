@@ -53,12 +53,95 @@ function onMessage(m) {
       $("powerNow").textContent = typeof m.max_forward_power === "number" ? m.max_forward_power.toFixed(2) : "—";
       $("powerCeiling").textContent = powerCeiling === null ? "—" : powerCeiling.toFixed(2);
       checkPower();
+      showCalibration(m.calibration);
       updating = !!m.updating;
       $("updating").textContent = updating ? "はい" : "いいえ";
       break;
-    case "progress": addStep(m.step, m.detail); break;
+    case "progress":
+      addStep(m.step, m.detail);
+      if (m.step === "committed" || m.step === "rolled_back") calibrationEdited = false; // show the car's values again
+      break;
+    case "keys": serverKeys = m.server ?? null; dummyKeys = m.dummy ?? null; break;
   }
+  if (m.type === "status" || m.type === "keys") {
+    if (m.type === "status") carKeys = m.keys ?? null;
+    renderKeys();
+  }
+  if (m.type === "status") renderDiagnostics(m.diagnostics ?? null);
   render();
+}
+
+// ---------------------------------------------------------------- keys (#232)
+let serverKeys = null, carKeys = null, dummyKeys = null;
+
+function keyLabel(fingerprint, dummy) {
+  if (!fingerprint) return "なし";
+  return fingerprint === dummy ? `${fingerprint}（ダミー）` : fingerprint;
+}
+
+function renderKeys() {
+  const rows = [
+    ["Mac", serverKeys?.mac, carKeys ? [carKeys.mac] : null, dummyKeys?.mac],
+    ["Config", serverKeys?.config_public, carKeys ? [carKeys.config_public] : null, dummyKeys?.config_public],
+    ["Fota", serverKeys?.fota_trusted?.[0], carKeys ? (carKeys.fota_trusted ?? []) : null, dummyKeys?.config_public],
+  ];
+  let mismatch = false;
+  for (const [name, pc, car, dummy] of rows) {
+    $(`key${name}Pc`).textContent = serverKeys ? keyLabel(pc, dummy) : "—";
+    $(`key${name}Car`).textContent = car === null ? "—" : car.length ? car.map((fp) => keyLabel(fp, dummy)).join(", ") : "なし";
+    const cell = $(`key${name}Ok`);
+    if (!serverKeys || car === null) { cell.textContent = "—"; cell.className = ""; continue; }
+    const same = !!pc && car.includes(pc);
+    mismatch ||= !same;
+    cell.textContent = same ? "✓ 同じ" : "✗ 違う";
+    cell.className = same ? "ok" : "bad";
+  }
+  const usesDummy = [serverKeys?.mac, carKeys?.mac].includes(dummyKeys?.mac) && !!dummyKeys;
+  const messages = [];
+  if (mismatch) messages.push("PC と車で鍵が違います。台の上で試すだけなら、PC で server_setup.sh --dummy-keys、Pi で fota_provision.sh --dummy-keys にすると、両方が同じ鍵になります。");
+  else if (!carKeys && carConnected) messages.push("車が鍵の指紋を送ってきません（古い車のエージェント）。");
+  if (usesDummy) messages.push("ダミーの鍵（リポジトリに載っていて、だれでも使える鍵）です。タイヤを浮かせた台の上だけで使ってください。");
+  $("keyMsg").textContent = messages.join("\n");
+  $("keyMsg").className = "msg" + (mismatch ? " err" : "");
+}
+
+// ---------------------------------------------------------------- car diagnostics (#233)
+function diagCell(id, text, ok) {
+  const cell = $(id);
+  cell.textContent = text;
+  cell.className = ok === null ? "" : ok ? "ok" : "bad";
+}
+
+function renderDiagnostics(d) {
+  if (!d) {
+    for (const id of ["diagLauncher", "diagVehicle", "diagVolume", "diagSockets"]) diagCell(id, "—", null);
+    $("diagMsg").textContent = carConnected ? "車が診断を送ってきません（古い車のエージェント）。" : "";
+    $("diagLog").hidden = true;
+    return;
+  }
+  const hints = [];
+  const launcherOk = d.launcher === "active";
+  const restarts = typeof d.launcher_restarts === "number" && d.launcher_restarts > 0 ? `（再起動 ${d.launcher_restarts} 回）` : "";
+  diagCell("diagLauncher", d.launcher ? `${d.launcher}${restarts}` : "不明", d.launcher ? launcherOk : null);
+  if (d.launcher && !launcherOk) hints.push("launcher が動いていません。下のログに理由が出ています。");
+
+  diagCell("diagVehicle", d.vehicle_ready === true ? "READY" : d.vehicle_ready === false ? "応答なし（NOT READY）" : "不明", d.vehicle_ready ?? null);
+
+  diagCell("diagVolume", d.data_volume ? `マウント済み（${d.data_volume}）` : "マウントされていません", !!d.data_volume);
+  if (!d.data_volume) hints.push("/var/lib/sdv-fota がマウントされていません。再起動のあとなら、git pull して fota_provision.sh を打ち直すと、つなぎ直しのユニット（sdv-fota-loop）が入ります。");
+
+  const entries = d.socket_dir_entries ?? [];
+  const sockets = ["health.sock", "input.sock"].filter((name) => entries.includes(name));
+  const ownerOk = d.socket_dir_owner === "sdv-app";
+  const owner = d.socket_dir_owner ? `持ち主 ${d.socket_dir_owner}` : "フォルダが無い";
+  diagCell("diagSockets", `${owner}、${sockets.length ? sockets.join("・") : "ソケットなし"}`, d.socket_dir_owner ? ownerOk && sockets.length === 2 : false);
+  if (d.socket_dir_owner && !ownerOk) hints.push(`/run/sdv-picarx の持ち主が ${d.socket_dir_owner} です（sdv-app のはず）。git pull して fota_provision.sh を打ち直すと直ります。`);
+
+  $("diagMsg").textContent = hints.join("\n");
+  $("diagMsg").className = "msg" + (hints.length ? " err" : "");
+  const log = d.launcher_log ?? [];
+  $("diagLog").textContent = log.join("\n");
+  $("diagLog").hidden = log.length === 0 || launcherOk && d.vehicle_ready === true;
 }
 
 function addStep(step, detail) {
@@ -79,6 +162,7 @@ function render() {
   for (const id of ["fw10", "fw11", "fwBroken", "fwTampered"]) $(id).disabled = !canUpdate;
   $("sendConfig").disabled = !canUpdate || !configOk;
   $("sendPower").disabled = !canUpdate || !powerOk;
+  for (const id of ["sendCalibration", "calMinus", "calPlus"]) $(id).disabled = !canUpdate || !calibrationKnown;
   $("driveState").textContent = estopLatched ? "E-Stop 中" : pressed ? (gear === "N" ? "N では走りません" : `走行中 ${gear} ${drive.throttle.toFixed(2)}`) : updating ? "更新中（走れません）" : "停止中";
   for (const id of ["gearD", "gearN", "gearR"]) {
     $(id).setAttribute("aria-pressed", String($(id).dataset.gear === gear));
@@ -235,6 +319,68 @@ $("sendPower").addEventListener("click", () => {
   $("notice").textContent = "";
   send({ op: "power", max_forward_power: value });
 });
+
+// ---------------------------------------------------------------- calibration (#235)
+// The car's values fill the form until the form is edited; after a commit or a rollback, the
+// car's values come back.
+let calibrationKnown = false, calibrationEdited = false;
+const CAL_INPUTS = ["calCenter", "calSwing", "calDirection", "calLeftHigh", "calRightHigh"];
+
+function showCalibration(c) {
+  if (!c || typeof c.steering_center_degrees !== "number") {
+    calibrationKnown = false;
+    for (const id of ["calNow", "calSwingNow", "calMotorNow"]) $(id).textContent = "—";
+    return;
+  }
+  calibrationKnown = true;
+  const hl = (v) => (v ? "High" : "Low");
+  $("calNow").textContent = `${c.steering_center_degrees}°`;
+  $("calSwingNow").textContent = `${c.max_steering_servo_degrees}° / ${c.steering_direction}`;
+  $("calMotorNow").textContent = `${hl(c.left_forward_high)}・${hl(c.right_forward_high)}`;
+  if (calibrationEdited) return;
+  $("calCenter").value = String(c.steering_center_degrees);
+  $("calSwing").value = String(c.max_steering_servo_degrees);
+  $("calDirection").value = c.steering_direction < 0 ? "-1" : "1";
+  $("calLeftHigh").value = String(!!c.left_forward_high);
+  $("calRightHigh").value = String(!!c.right_forward_high);
+}
+
+/** The vehicle host's own check (sdv-picarx Calibration::is_valid); the car checks again. */
+function checkCalibration() {
+  const center = Number($("calCenter").value), swing = Number($("calSwing").value);
+  const direction = Number($("calDirection").value);
+  let message = "";
+  if (!Number.isFinite(center) || !Number.isFinite(swing)) message = "中立と振れ幅は数にしてください";
+  else if (swing <= 0) message = "振れ幅は 0 より大きくしてください";
+  else if (Math.abs(center) + swing > 90) message = "中立の絶対値と振れ幅の和は 90° までです";
+  const ok = message === "";
+  $("calMsg").textContent = message;
+  $("calMsg").className = "msg" + (ok ? "" : " err");
+  return {
+    ok,
+    op: {
+      op: "calibration", steering_center_degrees: center, max_steering_servo_degrees: swing,
+      steering_direction: direction, left_forward_high: $("calLeftHigh").value === "true",
+      right_forward_high: $("calRightHigh").value === "true",
+    },
+  };
+}
+function sendCalibration() {
+  const { ok, op } = checkCalibration();
+  if (!ok) return;
+  $("timeline").textContent = "";
+  $("notice").textContent = "";
+  send(op);
+}
+for (const id of CAL_INPUTS) $(id).addEventListener("input", () => { calibrationEdited = true; checkCalibration(); });
+for (const [id, step] of [["calMinus", -1], ["calPlus", 1]]) {
+  $(id).addEventListener("click", () => {
+    calibrationEdited = true;
+    $("calCenter").value = String(Number($("calCenter").value) + step);
+    sendCalibration();
+  });
+}
+$("sendCalibration").addEventListener("click", sendCalibration);
 
 async function loadWasm() {
   try {

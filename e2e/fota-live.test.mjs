@@ -146,3 +146,89 @@ test("the drive power limit shows the car's ceiling and is not sent above it", (
     const sent = await page.evaluate(() => window.__sent.filter((m) => m.op === "power"));
     assert.deepEqual(sent, [{ op: "power", max_forward_power: 0.45 }]);
   }));
+
+test("the calibration shows the car's values, nudges the centre and is checked before sending", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1);
+    const status = (calibration) => page.evaluate((calibration) => {
+      window.__ws.emit({ type: "status", active_version: "1.0.0", config_generation: 0, speed_estimate: 0, estop: false,
+        updating: false, max_forward_power: 0.3, max_forward_power_ceiling: 0.6, calibration });
+    }, calibration);
+    await page.evaluate(() => window.__ws.emit({ type: "car", connected: true }));
+    assert.equal(await page.locator("#sendCalibration").isDisabled(), true, "nothing to send before the car reports it");
+    await status({ steering_center_degrees: 2, max_steering_servo_degrees: 25, steering_direction: 1,
+      left_forward_high: false, right_forward_high: true });
+    await page.waitForFunction(() => document.getElementById("calNow").textContent === "2°");
+    assert.equal(await page.inputValue("#calCenter"), "2");
+    assert.equal(await page.inputValue("#calLeftHigh"), "false");
+    assert.equal(await text(page, "#calMotorNow"), "Low・High");
+
+    await page.click("#calMinus");
+    let sent = await page.evaluate(() => window.__sent.filter((m) => m.op === "calibration"));
+    assert.deepEqual(sent, [{ op: "calibration", steering_center_degrees: 1, max_steering_servo_degrees: 25,
+      steering_direction: 1, left_forward_high: false, right_forward_high: true }]);
+
+    // an edited form is not overwritten by the next status
+    await status({ steering_center_degrees: 2, max_steering_servo_degrees: 25, steering_direction: 1,
+      left_forward_high: false, right_forward_high: true });
+    assert.equal(await page.inputValue("#calCenter"), "1");
+
+    await page.fill("#calSwing", "90");
+    await page.locator("#calSwing").dispatchEvent("input");
+    assert.match(await text(page, "#calMsg"), /90°/);
+    await page.click("#sendCalibration");
+    sent = await page.evaluate(() => window.__sent.filter((m) => m.op === "calibration"));
+    assert.equal(sent.length, 1, "out of range is not sent");
+  }));
+
+test("the key fingerprints of the PC and the car are compared, and dummy keys are named (#232)", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1);
+    const dummy = { mac: "aaaa0001", config_public: "bbbb0002", fota_trusted: ["bbbb0002"] };
+    await page.evaluate((dummy) => {
+      window.__ws.emit({ type: "car", connected: true });
+      window.__ws.emit({ type: "keys", server: { mac: "11111111", config_public: "22222222", fota_trusted: ["22222222"] }, dummy });
+      window.__ws.emit({ type: "status", active_version: "1.0.0", trial_version: null, driving: false, speed_estimate: 0, estop: false, config_generation: 0, updating: false,
+        keys: { mac: "99999999", config_public: "22222222", fota_trusted: ["33333333", "22222222"] } });
+    }, dummy);
+    assert.match(await text(page, "#keyMacOk"), /違う/);
+    assert.match(await text(page, "#keyConfigOk"), /同じ/);
+    assert.match(await text(page, "#keyFotaOk"), /同じ/, "any trusted key that matches the PC's is enough");
+    assert.match(await text(page, "#keyMsg"), /--dummy-keys/);
+
+    await page.evaluate((dummy) => {
+      window.__ws.emit({ type: "keys", server: dummy, dummy });
+      window.__ws.emit({ type: "status", active_version: "1.0.0", trial_version: null, driving: false, speed_estimate: 0, estop: false, config_generation: 0, updating: false, keys: dummy });
+    }, dummy);
+    assert.match(await text(page, "#keyMacOk"), /同じ/);
+    assert.match(await text(page, "#keyMacCar"), /ダミー/);
+    assert.match(await text(page, "#keyMsg"), /台の上/);
+  }));
+
+test("the car's diagnostics show why it does not drive (#233)", () =>
+  withPage(async (page) => {
+    await page.waitForFunction(() => window.__ws && window.__ws.readyState === 1);
+    const base = { type: "status", active_version: "1.0.0", trial_version: null, driving: false, speed_estimate: 0, estop: false, config_generation: 0, updating: false };
+    await page.evaluate((base) => {
+      window.__ws.emit({ type: "car", connected: true });
+      window.__ws.emit({ ...base, diagnostics: {
+        launcher: "activating", launcher_restarts: 17,
+        launcher_log: ["sdv-picarx: cannot bind vehicle health socket: Permission denied (os error 13)"],
+        vehicle_ready: false, data_volume: null, socket_dir_owner: "root", socket_dir_entries: [] } });
+    }, base);
+    assert.match(await text(page, "#diagLauncher"), /activating（再起動 17 回）/);
+    assert.match(await text(page, "#diagVehicle"), /応答なし/);
+    assert.match(await text(page, "#diagVolume"), /マウントされていません/);
+    assert.match(await text(page, "#diagSockets"), /持ち主 root/);
+    assert.match(await text(page, "#diagMsg"), /sdv-app のはず/);
+    assert.match(await text(page, "#diagLog"), /Permission denied/);
+    assert.equal(await page.locator("#diagLog").isVisible(), true, "the log shows while something is wrong");
+
+    await page.evaluate((base) => window.__ws.emit({ ...base, diagnostics: {
+      launcher: "active", launcher_restarts: 0, launcher_log: ["old line"], vehicle_ready: true,
+      data_volume: "/dev/loop0", socket_dir_owner: "sdv-app", socket_dir_entries: ["health.sock", "input.sock", "workers"] } }), base);
+    assert.match(await text(page, "#diagLauncher"), /^active$/);
+    assert.match(await text(page, "#diagSockets"), /health\.sock・input\.sock/);
+    assert.equal(await text(page, "#diagMsg"), "");
+    assert.equal(await page.locator("#diagLog").isVisible(), false, "no log while all is well");
+  }));
