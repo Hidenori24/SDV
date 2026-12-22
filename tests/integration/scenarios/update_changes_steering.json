@@ -1,0 +1,87 @@
+{
+  "name": "update_changes_steering",
+  "description": "Steering を 1.0.0 → 1.1.0 に更新すると舵角の上限が変わる。更新中はペダルを踏んでも車は動かず、Watchdog は作動しない",
+  "seconds": 14,
+  "scenario": {
+    "name": "update_changes_steering",
+    "steps": [
+      {
+        "until_s": 2,
+        "steer": 1
+      },
+      {
+        "until_s": 3
+      },
+      {
+        "until_s": 5,
+        "throttle": 1
+      },
+      {
+        "until_s": 9
+      }
+    ],
+    "after": {
+      "steer": 1
+    },
+    "events": [
+      {
+        "at_s": 3,
+        "action": "update",
+        "target": "steering",
+        "package": "steering_1_1_0"
+      }
+    ]
+  },
+  "expect": [
+    {
+      "kind": "always",
+      "from": 0,
+      "to": 14,
+      "signal": "state",
+      "op": "==",
+      "value": 0
+    },
+    {
+      "kind": "at",
+      "t": 1.9,
+      "signal": "steer_angle_cmd",
+      "op": ">",
+      "value": 0.3
+    },
+    {
+      "kind": "at",
+      "t": 13.9,
+      "signal": "steer_angle_cmd",
+      "op": "approx",
+      "value": 0.1,
+      "tol": 0.001
+    },
+    {
+      "kind": "always",
+      "from": 0,
+      "to": 14,
+      "signal": "v",
+      "op": "==",
+      "value": 0
+    }
+  ],
+  "expect_update_log": [
+    {
+      "event": "requested"
+    },
+    {
+      "event": "receiving"
+    },
+    {
+      "event": "staged"
+    },
+    {
+      "event": "trial_started"
+    },
+    {
+      "event": "committed",
+      "from_version": "1.0.0",
+      "to_version": "1.1.0"
+    }
+  ]
+}

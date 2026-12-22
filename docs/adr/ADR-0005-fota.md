@@ -13,7 +13,11 @@ ADR-0003 で **Config（データ）の更新** は成立している（検証 �
 
 ### 実装状況（2026-10-26）
 
-`rust/sdv-fota` に署名済み SDVF の固定メモリ検証、共通 A/B 更新状態機械、Pi 5/Linux のファイル backend、ホスト用 package signer/installer、HTTPS ingress、trial launcher が実装されている。Pi installer は root が管理する trust store の Ed25519 鍵だけを受け入れる。Linux launcher は root 所有のスロットとboot metadataを保持し、candidate image とhealth commandを別の非特権UID/GIDで起動する。署名→導入→trial起動→health check→commit/rollback はLinux統合テストで通している。PiCar-Xでは車両全体を動かす単一の`vehicle`アプリを最初のFOTA対象とし、Engine/Brake/Steeringの物理ECU別更新を要求しない。固定メモリの `CampaignManager` は車両停止・Safety正常を条件に複数の論理更新対象を一つずつ扱うが、診断/CAN transportとVCUシミュレータへの接続は未実装。Robot HAT実機ドライバ、実Pi 5上の動作確認、実アプリのhealth check、VCU UpdateManager統合、採用 AUTOSAR Classic BSW/MCAL/Bootloader binding は未完了であり、この実装を量産FOTAやAUTOSAR準拠とは扱わない。
+`rust/sdv-fota` に署名済み SDVF の固定メモリ検証、共通 A/B 更新状態機械、Pi 5/Linux のファイル backend、ホスト用 package signer/installer、HTTPS ingress、trial launcher が実装されている。Pi installer は root が管理する trust store の Ed25519 鍵だけを受け入れる。Linux launcher は root 所有のスロットとboot metadataを保持し、candidate image とhealth commandを別の非特権UID/GIDで起動する。署名→導入→trial起動→health check→commit/rollback はLinux統合テストで通している。PiCar-Xでは車両全体を動かす単一の`vehicle`アプリを最初のFOTA対象とし、Engine/Brake/Steeringの物理ECU別更新を要求しない。固定メモリの `CampaignManager` は車両停止・Safety正常を条件に複数の論理更新対象を一つずつ扱うが、実車の診断/CAN transportへの接続は未実装（シミュレータへの接続は次の節）。Robot HAT実機ドライバ、実Pi 5上の動作確認、実アプリのhealth check、採用 AUTOSAR Classic BSW/MCAL/Bootloader binding は未完了であり、この実装を量産FOTAやAUTOSAR準拠とは扱わない。
+
+### 実装状況: シミュレータ（2026-12-22）
+
+`rust/sdv-core/src/fota/` に、Engine / Brake / Steering の ECU ごとの更新を実装した（段階1の論理イメージ）。VCU の UpdateManager、更新チャネル、ECU の状態機械、UpdateCtrl の MAC、シナリオの `update` イベント、更新イベントログまで。仕組みは [07_ecu_architecture.md の 11 章](../design/07_ecu_architecture.md)、決めた値は末尾の「シミュレータでの決定」。GUI（手順 6）と CSV の `versions` 列は未実装。Pi の更新単位はプロセス全体なので、`VehicleRuntime` には入れていない。
 
 本ADRで、ECU に載るソフトを **配信 → 検証 → 書き込み → 試験適用 → 確定 or 自動ロールバック** する仕組み（FOTA）を設計する。
 ADR-0002 で作った「ECU 分割・仮想バス・故障注入・Watchdog」が、そのまま FOTA の検証環境になる。
@@ -237,7 +241,7 @@ NG のときは `error_code` を返す（`NOT_STOPPED` / `BUSY` / `BAD_SIZE` / `
 2. **`sdv-sec` ライブラリ**: `sha256` / `ed25519_verify` / `hmac_sha256` と C ABI。既知のテストベクタ（RFC 8032 など）で検証。CI に追加（native と wasm32 のビルド・テスト）。他は変えない
 3. Rust: manifest の型・検証（署名・サイズ・SHA-256・互換性・ダウングレード・`security_version`）、署名ツール（ホスト用 CLI、デモ鍵）、`boot_ctl`（A/B・trial・CRC）。単体テスト。挙動は不変（golden 一致）
 4. Rust: ECU 側の更新ステートマシンと更新チャネル（ブロック転送・ack・再開）。ECU 単体のテスト
-5. Rust: VCU の UpdateManager。固定長 `CampaignManager` の前提条件（停止・Safety Normal・他更新なし）、1 ECU ずつの Request / Activate / Commit と安全条件再確認・Abort は実装済み。VCUへの統合、ECU状態/診断transport、Watchdog・故障注入連携、UpdateCtrlへのMAC（追加の確認事項A）は未完了
+5. Rust: VCU の UpdateManager。固定長 `CampaignManager` の前提条件（停止・Safety Normal・他更新なし）、1 ECU ずつの Request / Activate / Commit と安全条件再確認・Abort、シミュレータの VCU への統合、Watchdog・故障注入との連携、UpdateCtrlへのMAC（追加の確認事項A）は実装済み。実車の診断transportは未完了
 6. WASM API と GUI: パッケージ選択 → 配信の進捗 → 試験適用 → 確定 / ロールバック、壊れた・改ざんしたイメージの注入、イベントログ表示
 7. シナリオ JSON の `update` イベント、イベントログ（別ファイル）、必要なら CSV の `versions` 列
 8. 段階2（別ADR）: 実 WASM モジュール化、鍵のローテーション・失効、製品の配信基盤とキャンペーン管理
@@ -269,3 +273,20 @@ NG のときは `error_code` を返す（`NOT_STOPPED` / `BUSY` / `BAD_SIZE` / `
 - **A. MAC の適用範囲**: UpdateCtrl（Request / Activate / Commit / Abort）に MAC + 鮮度カウンタを付けて、偽の Commit / Abort を防ぐか。本ADRの案は「付ける（実装の手順 5）」。DriverInput などの既存フレームへの適用は別ADR
 - **B. 鍵の置き場所**: ECU の公開鍵（trust anchor）と MAC 鍵を NVM のどこに置くか（ADR-0003 の A/B スロットとは別の、更新できない領域として扱う案）
 - **C. `sdv-sec` の言語**: Rust（no_std）+ C ABI を案としたが、ADR-0004 で「実機に載るソフトは C++」の境界が決まったとき、`sdv-sec` を Rust のまま C ABI で配るか、C/C++ の実績ある実装（libsodium / Monocypher など）を包むかを再確認する
+
+## シミュレータでの決定（2026-12-22）
+
+本文の案どおりに実装し、決まっていなかった値を次のとおりにした。実車の値ではない。
+
+| 項目 | 値 | 理由 |
+| ---- | -- | ---- |
+| ECU の再起動時間 `reboot_ms` | 300 ms | 起動失敗 2 回 + 前のソフトの起動で 900 ms。既定の `heartbeat_timeout_ms`（1000 ms）より短いので、Watchdog を緩めずに自動ロールバックが終わる。起動がこれより長いイメージは Watchdog が DEGRADED にし、更新は中止される |
+| VCU が合格と判断するまでの観察 | 2000 ms | Watchdog が Alive の途絶に気づく時間より長く、`trial_ms`（5000 ms）より短い |
+| 進みがないときに諦める時間 | VCU 10 s、ECU の受信 15 s | VCU が先に Abort を送る |
+| 再送 | 100 ms ごと | UpdateCtrl は効果が出るまで、ブロックは ack が来るまで。ECU は重複を無視する |
+| 更新が終わったあとの運転入力 | ペダルを一度離すまで 0 のまま | 更新が終わった途端に走り出さないように |
+| 更新の回の番号（session） | UpdateCtrl / UpdateStatus / UpdateData に付け、昇順だけを受け付ける | 遅れて届いた前回のフレームが今回の更新に効かないように |
+
+**追加の確認事項 A（MAC の範囲）**: UpdateCtrl だけに付けた。UpdateStatus と UpdateData には付けていない。データは ECU がパッケージの署名で検証し、状態の偽装で起きるのは Commit の早まりか更新の中止である。イメージの出所は署名が守る。
+
+**追加の確認事項 B（鍵の置き場所）**: 公開鍵と MAC 鍵は、Config とイメージのスロットのどちらにも置かず、更新できない領域（工場で書く領域）として扱う（`fota/keys.rs`）。MAC 鍵は ECU ごとに別にする。Pi では、root が管理する trust store がこの領域に当たる。シミュレータの鍵は公開されたデモ鍵で、何も守らない。鮮度カウンタは再起動しても戻さない。**実車での鍵の書き込み・交換の手順は決めていない**（交換はこの領域を書き換える別の手順になり、カウンタが一周する前に必要）。

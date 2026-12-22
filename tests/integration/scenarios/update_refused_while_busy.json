@@ -1,0 +1,56 @@
+{
+  "name": "update_refused_while_busy",
+  "description": "2 つ目の更新は、1 つ目が終わるまで BUSY で断る",
+  "seconds": 8,
+  "scenario": {
+    "name": "update_refused_while_busy",
+    "events": [
+      {
+        "at_s": 1,
+        "action": "update",
+        "target": "steering",
+        "package": "steering_1_1_0"
+      },
+      {
+        "at_s": 2,
+        "action": "update",
+        "target": "engine",
+        "package": "engine_1_1_0"
+      }
+    ]
+  },
+  "expect": [
+    {
+      "kind": "always",
+      "from": 0,
+      "to": 8,
+      "signal": "state",
+      "op": "==",
+      "value": 0
+    }
+  ],
+  "expect_update_log": [
+    {
+      "event": "requested"
+    },
+    {
+      "event": "receiving"
+    },
+    {
+      "event": "staged"
+    },
+    {
+      "event": "trial_started"
+    },
+    {
+      "event": "refused",
+      "ecu": "engine",
+      "detail": "BUSY"
+    },
+    {
+      "event": "committed",
+      "from_version": "1.0.0",
+      "to_version": "1.1.0"
+    }
+  ]
+}

@@ -71,6 +71,9 @@ ECU 間は車載バスのフレーム（遅延・欠損・断を注入できる�
 | Alive | Engine / Brake / Steering / Plant | VCU | 10 ms | 生存カウンタ | バス |
 | VehicleState | Plant | VCU | 10 ms | t, x, y, yaw, v, yaw_rate, wheel_omega | バス |
 | CmdDrive / CmdBrake / CmdSteer | 各 ECU | Plant | 10 ms | drive_accel_cmd / brake_decel_cmd / steer_angle_cmd | 直結 |
+| UpdateCtrl | VCU | 更新中の ECU | 更新中だけ。効果が出るまで 100 ms ごと | Request / Activate / Commit / Abort + session + 鮮度カウンタ + MAC | バス |
+| UpdateStatus | 更新中の ECU | VCU | 状態が変わったときと、UpdateCtrl への返事 | 状態、受信済みブロック数、エラー | バス |
+| UpdateData / ack | VCU ⇄ 更新中の ECU | — | 転送中だけ | 256 B のブロック + CRC32 / 次に要るブロック番号 | **更新チャネル** |
 
 ## 3. 1 ティック（10ms）の実行順序
 
@@ -224,3 +227,52 @@ Platform adapterがRobot HATへ指令を送り、利用可能なセンサ値を�
 当面のFOTA単位はRustプロセス全体とし、仮想ECUタスクごとの個別イメージ更新は行わない。
 プロセス内でECUの責務を分けることと、ECUごとの独立した更新ライフサイクルは別の段階である。
 `VehicleRuntime`、Pi 5 用の実行バイナリ（`sdv-picarx`）、Robot HAT adapter は実装済み。**実機（Pi 5 + PiCar-X）での動作確認と較正は未実施**（[Issue #160](https://github.com/Hidenori24/SDV/issues/160)）。
+
+## 11. ソフトの更新（シミュレータの FOTA）
+
+[ADR-0005](../adr/ADR-0005-fota.md) の段階1。Engine / Brake / Steering の ECU を、VCU が 1 つずつ更新する。コードは `rust/sdv-core/src/fota/`。
+
+```mermaid
+sequenceDiagram
+    autonumber
+    participant V as VCU（UpdateManager）
+    participant B as 車載バス
+    participant C as 更新チャネル
+    participant E as 対象 ECU（EcuUpdater）
+
+    Note over V: 停止・Safety Normal・他の更新なし を確認。<br/>以後 DriverInput は 0 として送る
+    V->>B: Request（MAC つき）
+    B->>E: 認証できたものだけ受け付ける
+    loop ack が進むあいだ
+        V->>C: ブロック（256 B + CRC32）
+        C->>E: 順番どおりなら保存
+        E->>C: ack（次に要る番号）
+    end
+    E->>E: 署名・ハッシュ・互換性を検証し、非稼働面へ
+    E->>B: Staged
+    V->>B: Activate
+    E->>E: 再起動（300 ms 無応答）→ 新しいソフトで試験適用
+    E->>B: Trial
+    V->>V: 2 秒観察（Alive が続く、Safety Normal のまま）
+    V->>B: Commit
+    E->>B: Committed
+```
+
+- **うまくいかないときは必ず前のソフトに戻る**: 検証 NG（動いているソフトから離れない）、起動失敗（2 回試して戻る）、Commit が来ない（ECU が自分で戻る）、VCU の Abort
+- VCU は 10 ms ごとに前提条件を見直し、車が動いた・DEGRADED / E-STOP になったら Abort する。Watchdog・E-Stop・受信側フェイルセーフ（§4）は更新中も変わらない
+- 更新チャネルは制御バスと別の遅延・欠損・断を持つ（`Sim::set_update_channel_*`、シナリオの `update_channel_down` / `update_channel_up`）。切れても、戻れば最後の ack の続きから送る
+- 更新しないときは何も送らないので、ログは C++ の基準ログと一致したまま
+- イメージは「新しいソフトがどう振る舞うか」を書いた小さな JSON（論理イメージ）。署名・転送・A/B 面・試験適用は `sdv-fota` の本物の処理を通る
+- `Sim::reset` は工場出荷時のソフトの車に戻す
+
+**Classic の実車へ差し替えるところ**: `vcu.rs` の `CampaignTransport` の実装と `channel.rs` が、診断クライアント（UDS over CAN FD / DoIP）に当たる。ECU 側の `ecu.rs` は DCM とブートローダー、`store.rs` は MemIf / Fls / NvM に当たる。方針（`CampaignManager`）と検証（`FotaInstaller`）はそのまま使う。
+
+### 更新イベントログ
+
+CSV とは別に、JSON Lines で出す（`Sim::update_log`、C ABI は `sdv_update_log_jsonl`）。
+
+```json
+{"t":3.35,"ecu":"steering","event":"trial_started","from_version":"1.0.0","to_version":"1.1.0","detail":""}
+```
+
+`event` は `requested` / `refused`（VCU が断った）/ `receiving` / `staged` / `trial_started` / `committed` / `rolled_back` / `rejected`（ECU が拒否した）/ `aborted`。`detail` は ADR-0005 の `error_code`。`to_version` は ECU が検証を終えてから入る。

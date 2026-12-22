@@ -15,5 +15,6 @@ pub mod channel;
 pub mod ecu;
 pub mod image;
 pub mod keys;
+pub mod log;
 pub mod store;
 pub mod vcu;

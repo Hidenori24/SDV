@@ -22,9 +22,11 @@
   "expect": [ ... ]
 }
 ```
-- `scenario`: ドライバー入力の時系列と、時刻指定のイベント（stall / bus_down / estop / vcu_stall など）。形式は `rust/README.md` のシナリオと同じ。`steer` は**モデルの符号（正 = 左旋回）**
+- `scenario`: ドライバー入力の時系列と、時刻指定のイベント（stall / bus_down / estop / vcu_stall / update / update_channel_down など）。形式は `rust/README.md` のシナリオと同じ。`steer` は**モデルの符号（正 = 左旋回）**
 - `config`（省略可）: NVM に保存してから起動する部分 Config。既定は既定値
 - `trial_ms`（省略可）: 起動した Config をこの時間だけ**試験適用**にする（異常なら自動で元に戻る）。戻ると再起動するので、**時刻の列は 0 からやり直し**になる（そのあとの `at` は、やり直し後の時刻で指定する）
+- `expect_update_log`（省略可）: ソフト更新のイベントログ（`{t, ecu, event, from_version, to_version, detail}`）が、この順で、これだけ出ること。書いた項目だけを比べる
+- `update` イベントの `package` は、`packages/<名前>.sdvf`（署名済みの更新パッケージ）を指す。作り方は `rust/sdv-core/tests/fota_packages.rs`
 - `seconds`: 何秒ぶん動かすか（10 ms ごとに 1 行）
 
 ### 期待値（`expect`）
@@ -46,4 +48,4 @@
 3. **期待値をわざと壊して、失敗することも確認する**（テストが機能している証拠）
 
 ## 今あるケース
-デモ走行 / ECU 2 つ停止（DEGRADED → E-STOP）/ バス断からの復帰 / VCU 停止 / E-Stop と解除 / フルロックでの摩擦の上限 / 氷の路面（Config → 挙動）/ 左右の符号規約 / Config の試験適用（厳しい Watchdog は不合格で自動に戻る、問題のない更新は合格、運転者の E-Stop は無関係）
+デモ走行 / ECU 2 つ停止（DEGRADED → E-STOP）/ バス断からの復帰 / VCU 停止 / E-Stop と解除 / フルロックでの摩擦の上限 / 氷の路面（Config → 挙動）/ 左右の符号規約 / Config の試験適用（厳しい Watchdog は不合格で自動に戻る、問題のない更新は合格、運転者の E-Stop は無関係）/ ECU のソフト更新（舵角の上限が変わる、走行中・更新中は断る、壊れた・偽のパッケージを拒否、起動しない・Alive を送らない・Commit が来ないなら戻る、転送の中断と再開、E-Stop で中止）

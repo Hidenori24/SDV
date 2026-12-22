@@ -24,6 +24,19 @@ export async function load(wasmPath) {
   const bufText = () => new TextDecoder().decode(new Uint8Array(mem(), w.sdv_buf_ptr(), w.sdv_buf_len()));
   const withText = (s, f) => { const [p, n] = text(s); try { return f(p, n); } finally { w.sdv_free(p, n); } };
 
+  /** Make a package known under `name` for the `update` events of scenarios (it stays known). */
+  function addPackage(name, bytes) {
+    const p = w.sdv_alloc(bytes.length);
+    new Uint8Array(mem(), p, bytes.length).set(bytes);
+    try { withText(name, (q, n) => w.sdv_update_add_package(q, n, p, bytes.length)); } finally { w.sdv_free(p, bytes.length); }
+  }
+
+  /** The update events since the last reset, in order (`{t, ecu, event, from_version, to_version, detail}`). */
+  function updateLog() {
+    w.sdv_update_log_jsonl();
+    return bufText().split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  }
+
   /**
    * Run a scenario (and optional partial config) for `seconds`; returns one row (Float32Array) per 10 ms tick.
    * With `trialMs` the booted config is put on probation for that long (it is rolled back by itself if it makes the
@@ -51,7 +64,7 @@ export async function load(wasmPath) {
     }
     return rows;
   }
-  return { run };
+  return { run, addPackage, updateLog };
 }
 
 const EPS = 1e-4;
@@ -93,5 +106,17 @@ export function evaluate(rows, checks) {
         failures.push(`first: ${describe(c)} became true at t=${T(row).toFixed(2)}, expected within [${c.between}]`);
     } else failures.push(`unknown check kind '${c.kind}'`);
   }
+  return failures;
+}
+
+/** Compare the update log with the expected entries: same events in the same order, and every field that is given. */
+export function evaluateUpdateLog(log, expected) {
+  const failures = [];
+  const names = (entries) => entries.map((e) => e.event).join(", ");
+  if (names(log) !== names(expected)) return [`update log: expected [${names(expected)}], got [${names(log)}]`];
+  expected.forEach((e, i) => {
+    for (const [key, value] of Object.entries(e))
+      if (log[i][key] !== value) failures.push(`update log entry ${i} (${e.event}): expected ${key} = ${value}, got ${log[i][key]}`);
+  });
   return failures;
 }

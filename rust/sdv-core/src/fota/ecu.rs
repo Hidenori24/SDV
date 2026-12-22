@@ -81,6 +81,42 @@ pub enum UpdateError {
     Aborted,
 }
 
+impl UpdateState {
+    /// Name of the event in the update log when an ECU gets here.
+    pub fn event(self) -> &'static str {
+        match self {
+            Self::Idle => "idle",
+            Self::Receiving => "receiving",
+            Self::Staged => "staged",
+            Self::Trial => "trial_started",
+            Self::Committed => "committed",
+            Self::RolledBack => "rolled_back",
+            Self::Rejected => "rejected",
+            Self::Aborted => "aborted",
+        }
+    }
+}
+
+impl UpdateError {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::None => "",
+            Self::BadPackage => "BAD_PACKAGE",
+            Self::BadSize => "BAD_SIZE",
+            Self::HashMismatch => "HASH_MISMATCH",
+            Self::SignatureInvalid => "SIGNATURE_INVALID",
+            Self::UnknownKey => "UNKNOWN_KEY",
+            Self::RollbackBlocked => "ROLLBACK_BLOCKED",
+            Self::Incompatible => "INCOMPATIBLE",
+            Self::Downgrade => "DOWNGRADE",
+            Self::NoSpace => "NO_SPACE",
+            Self::BootFailed => "BOOT_FAILED",
+            Self::Timeout => "TIMEOUT",
+            Self::Aborted => "ABORTED",
+        }
+    }
+}
+
 /// ECU -> VCU report.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct UpdateStatus {
@@ -184,10 +220,16 @@ impl EcuUpdater {
         &self.installer.boot_control.boot_state().active_version
     }
 
-    /// Version waiting for its trial or on trial.
-    pub fn trial_version(&self) -> Option<&str> {
-        let trial = self.installer.boot_control.boot_state().trial.as_ref()?;
-        Some(&trial.version)
+    /// Version of the package of this session, once verified.
+    pub fn new_version(&self) -> Option<&str> {
+        let boot = self.installer.boot_control.boot_state();
+        match self.status.state {
+            UpdateState::Staged | UpdateState::Trial => boot.trial.as_ref().map(|t| &*t.version),
+            UpdateState::Committed | UpdateState::RolledBack => {
+                boot.last_trial.as_ref().map(|t| &*t.version)
+            }
+            _ => None,
+        }
     }
 
     pub fn status(&self) -> UpdateStatus {

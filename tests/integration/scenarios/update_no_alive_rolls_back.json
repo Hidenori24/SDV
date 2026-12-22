@@ -1,0 +1,61 @@
+{
+  "name": "update_no_alive_rolls_back",
+  "description": "起動しても Alive を送らないイメージは、Watchdog が DEGRADED にし、更新を中止して前のソフトに戻る",
+  "seconds": 8,
+  "scenario": {
+    "name": "update_no_alive_rolls_back",
+    "events": [
+      {
+        "at_s": 1,
+        "action": "update",
+        "target": "steering",
+        "package": "no_alive"
+      }
+    ]
+  },
+  "expect": [
+    {
+      "kind": "first",
+      "between": [
+        2.0,
+        2.6
+      ],
+      "signal": "state",
+      "op": "==",
+      "value": 1
+    },
+    {
+      "kind": "always",
+      "from": 0,
+      "to": 8,
+      "signal": "state",
+      "op": "<=",
+      "value": 1
+    },
+    {
+      "kind": "at",
+      "t": 7.9,
+      "signal": "state",
+      "op": "==",
+      "value": 0
+    }
+  ],
+  "expect_update_log": [
+    {
+      "event": "requested"
+    },
+    {
+      "event": "receiving"
+    },
+    {
+      "event": "staged"
+    },
+    {
+      "event": "trial_started"
+    },
+    {
+      "event": "rolled_back",
+      "detail": "ABORTED"
+    }
+  ]
+}

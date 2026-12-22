@@ -9,12 +9,15 @@ use crate::fota::auth::AuthenticatedCtrl;
 use crate::fota::channel::{ChannelMessage, UpdateChannel};
 use crate::fota::ecu::{EcuUpdater, UpdateStatus};
 use crate::fota::image::LogicalImage;
+use crate::fota::log::{ecu_name, Entry, UpdateLog};
 use crate::fota::vcu::{UpdateManager, UpdateOrder, UpdateRefusal};
 use crate::model::*;
 use crate::rte::Rte;
 use crate::safety::SwcStatus;
 use crate::scenario::{Action, Event, Scenario, Target};
 use crate::swc::*;
+use std::collections::BTreeMap;
+
 use sdv_fota::{CampaignState, Ecu as UpdateTarget, VehicleConditions, VehicleSafety};
 
 pub use crate::rte::{ActuatorCmd, DriverInput, Safety, SystemState};
@@ -100,6 +103,8 @@ struct Vcu {
 struct Updater {
     ecu: EcuUpdater,
     reported: UpdateStatus,
+    /// Active version when the update began (for the log).
+    from_version: String,
 }
 
 impl Updater {
@@ -107,6 +112,7 @@ impl Updater {
         let ecu = EcuUpdater::new(target, config.schema);
         Self {
             reported: ecu.status(),
+            from_version: ecu.active_version().into(),
             ecu,
         }
     }
@@ -125,6 +131,9 @@ pub struct Sim {
     /// [engine, brake, steering]
     updaters: [Updater; 3],
     update_channel: UpdateChannel,
+    update_log: UpdateLog,
+    /// Packages that scenario events refer to by name. They survive a reset, like the scenario.
+    packages: BTreeMap<String, Vec<u8>>,
     failsafe: FailsafeParams,
     /// true: DriverInput follows the built-in demo scenario (like the C++ app);
     /// false: the input is controlled from outside (GUI).
@@ -165,6 +174,8 @@ impl Sim {
             ]
             .map(|target| Updater::new(target, &config)),
             update_channel: UpdateChannel::default(),
+            update_log: UpdateLog::default(),
+            packages: BTreeMap::new(),
             failsafe: config.failsafe_params(),
             config,
             use_scenario: false,
@@ -185,7 +196,9 @@ impl Sim {
     pub fn set_config(&mut self, config: Config) {
         let use_scenario = self.use_scenario;
         let scenario = std::mem::take(&mut self.scenario);
+        let packages = std::mem::take(&mut self.packages);
         *self = Self::with_config(config);
+        self.packages = packages;
         self.use_scenario = use_scenario;
         self.set_scenario(scenario);
     }
@@ -221,6 +234,9 @@ impl Sim {
             Action::BusUp => self.set_bus_down(false),
             Action::VcuStall => self.set_vcu_stall(true),
             Action::VcuResume => self.set_vcu_stall(false),
+            Action::Update => self.update_from_event(ev),
+            Action::UpdateChannelDown => self.set_update_channel_down(true),
+            Action::UpdateChannelUp => self.set_update_channel_down(false),
         }
     }
 
@@ -350,11 +366,57 @@ impl Sim {
 
     /// Hand packages to the VCU, which updates the ECUs one after the other.
     pub fn start_update(&mut self, orders: Vec<UpdateOrder>) -> Result<(), UpdateRefusal> {
-        if self.vcu.stalled {
-            return Err(UpdateRefusal::VcuStopped);
+        let targets: Vec<UpdateTarget> = orders.iter().map(|order| order.ecu).collect();
+        let result = if self.vcu.stalled {
+            Err(UpdateRefusal::VcuStopped)
+        } else {
+            let conditions = self.update_conditions();
+            self.vcu.updates.start(orders, conditions)
+        };
+        for ecu in targets {
+            self.log_request(ecu, result.err());
         }
-        let conditions = self.update_conditions();
-        self.vcu.updates.start(orders, conditions)
+        result
+    }
+
+    fn update_from_event(&mut self, ev: Event) {
+        let ecu = match ev.target {
+            Some(Target::Engine) => UpdateTarget::Engine,
+            Some(Target::Brake) => UpdateTarget::Brake,
+            Some(Target::Steering) => UpdateTarget::Steering,
+            // not possible in a validated scenario
+            Some(Target::Vehicledynamics) | None => return,
+        };
+        let package = ev.package.and_then(|name| self.packages.get(&name));
+        match package.cloned() {
+            // A refusal is in the log.
+            Some(package) => drop(self.start_update(vec![UpdateOrder { ecu, package }])),
+            None => self.log_request(ecu, Some(UpdateRefusal::UnknownPackage)),
+        }
+    }
+
+    /// Load a package under the name that scenario events use.
+    pub fn add_update_package(&mut self, name: &str, package: Vec<u8>) {
+        self.packages.insert(name.into(), package);
+    }
+
+    pub fn update_log(&self) -> &UpdateLog {
+        &self.update_log
+    }
+
+    fn log_request(&mut self, ecu: UpdateTarget, refusal: Option<UpdateRefusal>) {
+        let updater = self.updaters.iter().find(|u| u.reported.ecu == ecu);
+        self.update_log.push(Entry {
+            t: self.plant.rte.state.t,
+            ecu: ecu_name(ecu),
+            event: match refusal {
+                None => "requested",
+                Some(_) => "refused",
+            },
+            from_version: updater.map_or("", |u| u.ecu.active_version()).into(),
+            to_version: None,
+            detail: refusal.map_or("", UpdateRefusal::code),
+        });
     }
 
     pub fn cancel_update(&mut self) {
@@ -485,6 +547,19 @@ impl Sim {
         }
         let status = updater.ecu.status();
         let app = updater.ecu.app().copied();
+        if status.session != updater.reported.session {
+            updater.from_version = updater.ecu.active_version().into();
+        }
+        if (status.session, status.state) != (updater.reported.session, updater.reported.state) {
+            self.update_log.push(Entry {
+                t: self.plant.rte.state.t,
+                ecu: ecu_name(status.ecu),
+                event: status.state.event(),
+                from_version: updater.from_version.clone(),
+                to_version: updater.ecu.new_version().map(String::from),
+                detail: status.error.code(),
+            });
+        }
         if !updater.ecu.rebooting() && (received.is_some() || status != updater.reported) {
             updater.reported = status;
             self.bus.send(self.tick, Frame::UpdateStatus(status));
@@ -512,7 +587,7 @@ impl Sim {
             while self.next_event < self.events.len()
                 && self.plant.rte.state.t >= self.events[self.next_event].at_s
             {
-                let ev = self.events[self.next_event];
+                let ev = self.events[self.next_event].clone();
                 self.next_event += 1;
                 self.apply_event(ev);
             }

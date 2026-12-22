@@ -39,6 +39,21 @@ pub enum UpdateRefusal {
     /// Nothing to do, an ECU twice, or an ECU that the VCU cannot update.
     BadPlan,
     VcuStopped,
+    /// A scenario names a package that nobody has loaded.
+    UnknownPackage,
+}
+
+impl UpdateRefusal {
+    pub fn code(self) -> &'static str {
+        match self {
+            Self::NotStopped => "NOT_STOPPED",
+            Self::SafetyNotNormal => "SAFETY_NOT_NORMAL",
+            Self::Busy => "BUSY",
+            Self::BadPlan => "BAD_PLAN",
+            Self::VcuStopped => "VCU_STOPPED",
+            Self::UnknownPackage => "UNKNOWN_PACKAGE",
+        }
+    }
 }
 
 impl From<CampaignError> for UpdateRefusal {

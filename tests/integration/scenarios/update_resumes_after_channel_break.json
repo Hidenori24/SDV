@@ -1,0 +1,61 @@
+{
+  "name": "update_resumes_after_channel_break",
+  "description": "転送の途中で更新チャネルが切れても、戻れば続きから送って終わる。制御バスには影響しない",
+  "seconds": 14,
+  "scenario": {
+    "name": "update_resumes_after_channel_break",
+    "events": [
+      {
+        "at_s": 1,
+        "action": "update",
+        "target": "steering",
+        "package": "steering_1_1_0"
+      },
+      {
+        "at_s": 1.02,
+        "action": "update_channel_down"
+      },
+      {
+        "at_s": 6,
+        "action": "update_channel_up"
+      }
+    ]
+  },
+  "expect": [
+    {
+      "kind": "always",
+      "from": 0,
+      "to": 14,
+      "signal": "state",
+      "op": "==",
+      "value": 0
+    },
+    {
+      "kind": "always",
+      "from": 0,
+      "to": 14,
+      "signal": "failsafe_steering",
+      "op": "==",
+      "value": 0
+    }
+  ],
+  "expect_update_log": [
+    {
+      "event": "requested"
+    },
+    {
+      "event": "receiving"
+    },
+    {
+      "event": "staged"
+    },
+    {
+      "event": "trial_started"
+    },
+    {
+      "event": "committed",
+      "from_version": "1.0.0",
+      "to_version": "1.1.0"
+    }
+  ]
+}
