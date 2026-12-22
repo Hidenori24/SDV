@@ -17,7 +17,7 @@ ADR-0003 で **Config（データ）の更新** は成立している（検証 �
 
 ### 実装状況: シミュレータ（2026-12-22）
 
-`rust/sdv-core/src/fota/` に、Engine / Brake / Steering の ECU ごとの更新を実装した（段階1の論理イメージ）。VCU の UpdateManager、更新チャネル、ECU の状態機械、UpdateCtrl の MAC、シナリオの `update` イベント、更新イベントログまで。仕組みは [07_ecu_architecture.md の 11 章](../design/07_ecu_architecture.md)、決めた値は末尾の「シミュレータでの決定」。GUI（手順 6）と CSV の `versions` 列は未実装。Pi の更新単位はプロセス全体なので、`VehicleRuntime` には入れていない。
+`rust/sdv-core/src/fota/` に、Engine / Brake / Steering の ECU ごとの更新を実装した（段階1の論理イメージ）。VCU の UpdateManager、更新チャネル、ECU の状態機械、UpdateCtrl の MAC、シナリオの `update` イベント、更新イベントログまで。仕組みは [07_ecu_architecture.md の 11 章](../design/07_ecu_architecture.md)、決めた値は末尾の「シミュレータでの決定」。WASM API と GUI（手順 6）は [FOTA デモの画面](../../web/fota-demo.html)。CSV の `versions` 列は未実装。Pi の更新単位はプロセス全体なので、`VehicleRuntime` には入れていない。
 
 本ADRで、ECU に載るソフトを **配信 → 検証 → 書き込み → 試験適用 → 確定 or 自動ロールバック** する仕組み（FOTA）を設計する。
 ADR-0002 で作った「ECU 分割・仮想バス・故障注入・Watchdog」が、そのまま FOTA の検証環境になる。
@@ -285,6 +285,7 @@ NG のときは `error_code` を返す（`NOT_STOPPED` / `BUSY` / `BAD_SIZE` / `
 | 進みがないときに諦める時間 | VCU 10 s、ECU の受信 15 s | VCU が先に Abort を送る |
 | 再送 | 100 ms ごと | UpdateCtrl は効果が出るまで、ブロックは ack が来るまで。ECU は重複を無視する |
 | 更新が終わったあとの運転入力 | ペダルを一度離すまで 0 のまま | 更新が終わった途端に走り出さないように |
+| イメージが変えられること | 指令の上限（`output_limit`）と不感帯（`dead_zone`）。**指令を小さくすることだけ** | ステアの機械的な上限やタイヤのグリップの制限は、組み込みの SWC が先にかける。イメージがそれを超えられないように |
 | 更新の回の番号（session） | UpdateCtrl / UpdateStatus / UpdateData に付け、昇順だけを受け付ける | 遅れて届いた前回のフレームが今回の更新に効かないように |
 
 **追加の確認事項 A（MAC の範囲）**: UpdateCtrl だけに付けた。UpdateStatus と UpdateData には付けていない。データは ECU がパッケージの署名で検証し、状態の偽装で起きるのは Commit の早まりか更新の中止である。イメージの出所は署名が守る。

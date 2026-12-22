@@ -17,8 +17,8 @@ header,main{max-width:900px;margin:auto;padding:18px}header{display:flex;justify
   <section class="card">
     <span class="pill">開発プレビュー</span>
     <p>vehicle targetの署名済みアプリイメージをHTTPSまたはファイルから受け取り、署名と互換性を検証して非稼働スロットへ書き込みます。HTTPS配信はシステムCAでサーバー証明書を検証し、必要に応じて端末証明書による相互TLS認証も使えます。相互TLS時は証明書の転送を避けるためリダイレクトを許可せず、配信先はパッケージを直接返す必要があります。どちらの場合もパッケージ署名の検証は必須です。vehicleイメージは起動時に記録済みSHA-256と照合してから試験起動し、ヘルスチェックに合格すれば確定、失敗すれば元のスロットへ戻ります。個別ECU packageの現在の適用範囲は下記を参照してください。</p>
-    <p class="sub">このページは実装済みのPi 5/Linuxホスト経路を説明します。ブラウザ上の処理手順デモは実機・Piの更新とは独立して動作します。</p>
-    <p class="note">FOTAのA/B更新をブラウザで試す: <a href="fota-demo.html">仮想Steering ECUの更新デモ</a>。定数変更・ロジック変更と、試験起動のcommit／rollbackを体験できます。</p>
+    <p class="sub">このページは実装済みのPi 5/Linuxホスト経路を説明します。ブラウザのデモはシミュレータのECUを更新するもので、実機・Piの更新とは独立しています。</p>
+    <p class="note">FOTAのA/B更新をブラウザで試す: <a href="fota-demo.html">仮想Steering ECUの更新デモ</a>。シミュレータ本体（WebAssembly）が、署名検証・試験起動・commit／rollbackを実際に行います。</p>
   </section>
   <section class="card">
     <h2>Pi 5への初期セットアップ</h2>

@@ -208,6 +208,13 @@ impl UpdateManager {
         self.transport.attempt.is_some()
     }
 
+    /// Blocks of the package that the ECU has, and that it needs.
+    pub fn blocks(&self) -> Option<(u32, u32)> {
+        let attempt = self.transport.attempt.as_ref()?;
+        let all = attempt.order.package.len().div_ceil(BLOCK_BYTES);
+        Some((attempt.acked, all as u32))
+    }
+
     /// Whether the driver's input must be treated as zero (maintenance state). It does not end while
     /// the pedal is down: the car must not drive off by itself because an update is finished.
     pub fn holds_input(&mut self, throttle: f32) -> bool {

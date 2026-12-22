@@ -23,7 +23,7 @@ cargo build --release --target wasm32-unknown-unknown # -> target/wasm32-unknown
 - `tests/ecu_bus.rs` / `tests/bus.rs`: ECUごとのRTE、バスの配送・遅延・バスマトリクス
 - `tests/swc_rte.rs`: SWC単体と、RTEが独立していること
 - `fota/`: ECU ごとのソフト更新（[ADR-0005](../docs/adr/ADR-0005-fota.md)、図は [07 の 11 章](../docs/design/07_ecu_architecture.md)）。`vcu.rs` 更新の司令塔、`ecu.rs` 受信・検証・試験適用、`channel.rs` 更新チャネル、`auth.rs` UpdateCtrl の MAC、`image.rs` 論理イメージ、`store.rs` A/B 面、`log.rs` 更新イベントログ、`keys.rs` デモ鍵。方針と検証は `sdv-fota` を使う
-- `tests/fota_ecu.rs` / `tests/fota_sim.rs`: ECU 単体と、VCU・Watchdog・E-Stop・バス障害を合わせた更新。`tests/fota_packages.rs` は結合テスト用の署名済みパッケージが最新かを確かめる（作り直しは `SDV_WRITE_PACKAGES=1 cargo test --test fota_packages`）
+- `tests/fota_ecu.rs` / `tests/fota_sim.rs`: ECU 単体と、VCU・Watchdog・E-Stop・バス障害を合わせた更新。`tests/fota_image.rs` は論理イメージ（指令を小さくすることしかできない）、`tests/wasm_update_api.rs` は C ABI からの更新。`tests/fota_packages.rs` は `web/sim-packages/` の署名済みパッケージ（結合テストと FOTA デモの画面が使う）が最新かを確かめる（作り直しは `SDV_WRITE_PACKAGES=1 cargo test --test fota_packages`）
 
 ## Config（車の諸元・物理・調整値・JSON）
 [ADR-0003](../docs/adr/ADR-0003-config-nvm.md)（改訂1: schema 2）の Config（`config.rs`）。4 つに分ける。
@@ -183,6 +183,11 @@ post-cutover commit/rollback are not connected yet.
 | `sdv_alloc(n)` / `sdv_free(ptr, n)` | ホストが文字列・バイト列を渡すためのメモリ確保 |
 | `sdv_set_scenario(ptr, len)` / `sdv_scenario_json()` / `sdv_demo_scenario_json()` | シナリオJSONの検証と設定（0 成功 / 1 不正（理由は1行1件でバッファ）/ 2 文字コード不正。不正なら実行中のシナリオは不変）、実行中・内蔵デモのJSON取得。`sdv_use_scenario(1)` で有効、`sdv_reset()` で最初から再生 |
 | `sdv_update_add_package(name, len, ptr, len)` | 署名済みの更新パッケージ（SDVF）に名前を付けて読み込む。シナリオの `{"at_s":3,"action":"update","target":"steering","package":"<名前>"}` が使う。検証は送られた ECU が行う |
+| `sdv_update_start(ecu, name, len)` | ECU（0 engine / 1 brake / 2 steering）の更新を始める。0 開始 / 1 VCU が拒否（`NOT_STOPPED` などのコードがバッファ）/ 2 引数が不正 |
+| `sdv_update_check(ecu, name, len)` | 送らず、保存もせずに、ECU の検証（署名・ハッシュ・互換性・版）だけを行う。`{error, version, image}` をバッファへ |
+| `sdv_update_cancel()` | 進行中の更新をやめる。ECU は前のソフトのまま、または前のソフトに戻る |
+| `sdv_update_status_json()` | `{in_progress, blocks:[届いた数, 全部], ecus:[{ecu, state, error, active_slot, active_version, trial_version}]}` をバッファへ |
+| `sdv_set_update_channel(delay_ticks, loss_permille, down)` | 更新チャネルの遅延・欠損・断（車載バスとは別）。リセットで元に戻る |
 | `sdv_update_log_jsonl()` | ソフト更新のイベントログ（1 行 1 件の JSON）をバッファへ。リセットで空になる |
 | `sdv_set_stall(component, on)` | SWC の故障注入。component: 0 engine / 1 brake / 2 steering / 3 vehicledynamics |
 | `sdv_step(n)` | 10ms × n 進める |

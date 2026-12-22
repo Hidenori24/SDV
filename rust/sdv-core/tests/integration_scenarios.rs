@@ -64,9 +64,9 @@ fn buf() -> String {
     .to_string()
 }
 
-/// Make the packages in `packages/*.sdvf` known to the `update` events, by file name.
+/// Make the packages in `web/sim-packages/*.sdvf` known to the `update` events, by file name.
 fn add_packages() {
-    for entry in std::fs::read_dir(root().join("packages")).unwrap() {
+    for entry in std::fs::read_dir(root().join("../../web/sim-packages")).unwrap() {
         let path = entry.unwrap().path();
         let name = path.file_stem().unwrap().to_str().unwrap();
         let bytes = std::fs::read(&path).unwrap();

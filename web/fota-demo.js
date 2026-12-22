@@ -1,488 +1,367 @@
 "use strict";
+// FOTA demo. The car, the ECUs and every decision about an update run in sdv_core.wasm (Rust); this page
+// passes the driver's input and the chosen package on and shows what comes back.
 
 const $ = (id) => document.getElementById(id);
-const initialImages = {
-  A: { version: "1.0.0", gain: 0.8, curve: "linear" },
-  B: { version: "0.9.0", gain: 0.8, curve: "linear" },
+const STEERING = 2; // ECU number of the update functions
+const TICK_S = 0.01;
+const OUT = { x: 1, y: 2, yaw: 3, v: 4, steerCmd: 12, state: 14 };
+const SAFETY = ["NORMAL", "DEGRADED", "E-STOP"];
+const GEAR = { N: 0, D: 1 };
+// The packages are not in packages/: sdv-demo-server serves the ones for the real car under that path.
+const PACKAGES = "sim-packages";
+const TRANSFER_DELAY_TICKS = 30; // slow enough to watch the blocks arrive
+
+// Driver's input over the course: until [s], throttle, brake, steer (model sign: + is left).
+const COURSE = [
+  [1.5, 0.5, 0, 0],
+  [2.5, 0.12, 0, 0.6],
+  [4, 0.12, 0, -0.6],
+  [5, 0.12, 0, 0.6],
+  [6, 0.12, 0, 0],
+  [7, 0, 0.6, 0],
+];
+const COURSE_S = COURSE.at(-1)[0];
+
+const EVENT_TEXT = {
+  requested: "VCU が更新を始めました",
+  refused: "VCU が断りました",
+  receiving: "ECU が受信を始めました",
+  staged: "検証に合格し、使っていない側に書きました",
+  trial_started: "新しいソフトで試験起動しました。VCU が 2 秒見ています",
+  committed: "確定しました",
+  rolled_back: "元のソフトに戻しました",
+  rejected: "ECU が拒否しました。元のソフトのままです",
+  aborted: "中止しました。元のソフトのままです",
 };
-let images = cloneImages(initialImages);
-let activeSlot = "A";
-let failedSlot = null;
-let lastComparison = null;
-let updating = false;
-let drivePhase = "parked";
-let driveIndex = 0;
-let vehicleSpeed = 0;
-let baselineTestDone = false;
-let updateComplete = false;
-let afterTestDone = false;
-let baselineImage = null;
-let beforePath = [];
-let afterPath = [];
-const DRIVE_SPEED = 1.3;
-const DRIVE_WHEELBASE = 0.72;
-const DRIVE_STEP = 0.025;
-const DRIVE_DURATION = 5;
+const CODE_TEXT = {
+  NOT_STOPPED: "車が止まっていない",
+  SAFETY_NOT_NORMAL: "Safety が NORMAL ではない",
+  BUSY: "ほかの更新の途中",
+  HASH_MISMATCH: "中身が署名したときと違う",
+  SIGNATURE_INVALID: "署名が合わない",
+  UNKNOWN_KEY: "知らない鍵",
+  DOWNGRADE: "今の版より新しくない",
+  ROLLBACK_BLOCKED: "セキュリティ版が古い",
+  INCOMPATIBLE: "この ECU に合わない",
+  BOOT_FAILED: "起動しなかった",
+  TIMEOUT: "時間切れ",
+  ABORTED: "VCU が中止した",
+};
+const FINAL = ["refused", "committed", "rolled_back", "rejected", "aborted"];
 
-function cloneImages(source) {
-  return Object.fromEntries(Object.entries(source).map(([slot, image]) => [slot, { ...image }]));
+let wasm;
+let estop = false;
+let course = null; // { t, origin, run } while driving
+let runs = []; // the last two completed runs, newest last
+let view = null; // sdv_update_status_json
+let events = []; // sdv_update_log_jsonl
+let shownLog = null;
+let lastFrame = 0;
+let owedTicks = 0;
+
+// ---------------------------------------------------------------- WASM
+
+const out = () => new Float32Array(wasm.memory.buffer, wasm.sdv_out_ptr(), wasm.sdv_out_len());
+const buffer = () => new TextDecoder().decode(new Uint8Array(wasm.memory.buffer, wasm.sdv_buf_ptr(), wasm.sdv_buf_len()));
+
+/** Call f(pointer, length) with a copy of the bytes in WASM memory. */
+function withBytes(bytes, f) {
+  const p = wasm.sdv_alloc(bytes.length);
+  new Uint8Array(wasm.memory.buffer, p, bytes.length).set(bytes);
+  try { return f(p, bytes.length); } finally { wasm.sdv_free(p, bytes.length); }
+}
+const withText = (text, f) => withBytes(new TextEncoder().encode(text), f);
+
+async function fetchBytes(path) {
+  const response = await fetch(path);
+  if (!response.ok) throw new Error(`${path}: ${response.status}`);
+  return new Uint8Array(await response.arrayBuffer());
 }
 
-function selectedMode() {
-  return document.querySelector('input[name="variant"]:checked').value;
+async function load() {
+  wasm = (await WebAssembly.instantiate(await fetchBytes("sdv_core.wasm"), {})).instance.exports;
+  const names = [...document.querySelectorAll('input[name="package"]')].map((input) => input.value);
+  await Promise.all(names.map(async (name) => {
+    const bytes = await fetchBytes(`${PACKAGES}/${name}.sdvf`);
+    withText(name, (n, nLen) => withBytes(bytes, (p, pLen) => wasm.sdv_update_add_package(n, nLen, p, pLen)));
+  }));
+  reset();
+  requestAnimationFrame(frame);
 }
 
-function nextImage(mode) {
-  const current = images[activeSlot];
-  const [major, minor] = current.version.split(".").map(Number);
-  return {
-    version: `${major}.${minor + 1}.0`,
-    gain: mode === "constant" ? Number((current.gain + 0.7).toFixed(2)) : current.gain,
-    curve: mode === "logic" ? (current.curve === "linear" ? "peak" : "linear") : current.curve,
-  };
+// ---------------------------------------------------------------- simulation
+
+function reset() {
+  wasm.sdv_reset();
+  wasm.sdv_use_scenario(0);
+  estop = false;
+  course = null;
+  runs = [];
+  $("cutChannel").checked = false;
+  applyChannel();
+  step(1);
+  refresh();
 }
 
-function clamp(value, min, max) {
-  return Math.max(min, Math.min(max, value));
+function applyChannel() {
+  wasm.sdv_set_update_channel(TRANSFER_DELAY_TICKS, 0, $("cutChannel").checked ? 1 : 0);
 }
 
-function steeringOutput(image, angle) {
-  if (image.curve === "linear") return clamp(angle * image.gain, -25, 25);
-  const magnitude = Math.abs(angle);
-  const output = magnitude <= 3 ? magnitude * 0.25 : 0.75 + (magnitude - 3) * 1.85;
-  return clamp(Math.sign(angle) * output, -25, 25);
-}
-
-function signed(value) {
-  const rounded = Math.round(value * 10) / 10;
-  return `${rounded > 0 ? "+" : ""}${rounded.toFixed(1)}°`;
-}
-
-function imageDescription(image) {
-  return `v${image.version} · gain ${image.gain.toFixed(2)} · ${image.curve === "peak" ? "peak response" : "linear"}`;
-}
-
-function renderSlots(candidate = nextImage(selectedMode()), trialSlot = null) {
-  for (const slot of ["A", "B"]) {
-    const card = $(`slot${slot}`);
-    const isActive = slot === activeSlot;
-    card.classList.toggle("active", isActive);
-    card.classList.toggle("trial", slot === trialSlot);
-    card.classList.toggle("failed", slot === failedSlot);
-    $(`state${slot}`).textContent = isActive ? "active" : slot === trialSlot ? "trial" : slot === failedSlot ? "failed" : "fallback";
-    $(`image${slot}`).textContent = imageDescription(images[slot]);
+function step(ticks) {
+  for (let i = 0; i < ticks; i += 1) {
+    const [, throttle, brake, steer] = (course && COURSE.find(([until]) => course.t < until)) ?? [0, 0, 0, 0];
+    wasm.sdv_set_gear(course ? GEAR.D : GEAR.N);
+    wasm.sdv_set_input(throttle, brake, steer);
+    wasm.sdv_step(1);
+    if (course) record();
   }
-  $("activeSummary").textContent = `active slot: ${activeSlot} · v${images[activeSlot].version}`;
-  $("targetSlot").textContent = `書込先: Slot ${activeSlot === "A" ? "B" : "A"}`;
-  const from = lastComparison?.baseline ?? images[activeSlot];
-  const shownCandidate = lastComparison?.candidate ?? candidate;
-  const mode = lastComparison?.mode ?? selectedMode();
-  $("packageChange").textContent = mode === "constant"
-    ? `Steering gain: ${from.gain.toFixed(2)} → ${shownCandidate.gain.toFixed(2)}`
-    : `Response logic: ${from.curve} → ${shownCandidate.curve}`;
 }
 
-function chartPath(image, xToSvg, yToSvg) {
-  const points = [];
-  for (let angle = -30; angle <= 30; angle += 1) {
-    const output = steeringOutput(image, angle);
-    points.push(`${angle === -30 ? "M" : "L"}${xToSvg(angle).toFixed(1)},${yToSvg(output).toFixed(1)}`);
+/** Add the car's state to the run, relative to where it started, and end the run at the end of the course. */
+function record() {
+  const o = out();
+  const { origin, run } = course;
+  const dx = o[OUT.x] - origin.x, dy = o[OUT.y] - origin.y;
+  const cos = Math.cos(origin.yaw), sin = Math.sin(origin.yaw);
+  run.points.push({
+    t: course.t,
+    x: dx * cos + dy * sin,
+    y: dy * cos - dx * sin,
+    yaw: o[OUT.yaw] - origin.yaw,
+    steer: o[OUT.steerCmd],
+  });
+  course.t += TICK_S;
+  if (estop) course = null; // an interrupted run is not comparable
+  else if (course.t >= COURSE_S && o[OUT.v] === 0) {
+    runs = [...runs.slice(-1), run];
+    course = null;
   }
-  return points.join(" ");
 }
 
-function renderChart() {
-  const mode = selectedMode();
-  const active = lastComparison?.baseline ?? images[activeSlot];
-  const candidate = lastComparison?.candidate ?? nextImage(mode);
-  const angle = Number($("inputAngle").value);
-  const oldOutput = steeringOutput(active, angle);
-  const newOutput = steeringOutput(candidate, angle);
-  const left = 52, right = 18, top = 18, bottom = 36;
-  const width = 640 - left - right, height = 260 - top - bottom;
-  const xToSvg = (x) => left + ((x + 30) / 60) * width;
-  const yToSvg = (y) => top + ((28 - y) / 56) * height;
-  const grid = [-20, -10, 0, 10, 20].map((tick) => {
-    const y = yToSvg(tick).toFixed(1);
-    return `<line x1="${left}" y1="${y}" x2="${640 - right}" y2="${y}" stroke="var(--line)"/><text x="${left - 8}" y="${Number(y) + 4}" fill="var(--sub)" text-anchor="end" font-size="11">${tick}</text>`;
-  }).join("");
-  const xLabels = [-30, -15, 0, 15, 30].map((tick) => {
-    const x = xToSvg(tick).toFixed(1);
-    return `<line x1="${x}" y1="${top}" x2="${x}" y2="${260 - bottom}" stroke="var(--line)"/><text x="${x}" y="${250}" fill="var(--sub)" text-anchor="middle" font-size="11">${tick}°</text>`;
-  }).join("");
-  $("responseChart").innerHTML = `${grid}${xLabels}
-    <path d="${chartPath(active, xToSvg, yToSvg)}" fill="none" stroke="#8792a5" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-    <path d="${chartPath(candidate, xToSvg, yToSvg)}" fill="none" stroke="var(--accent)" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
-    <circle cx="${xToSvg(angle).toFixed(1)}" cy="${yToSvg(oldOutput).toFixed(1)}" r="5" fill="#8792a5" stroke="var(--panel)" stroke-width="2"/>
-    <circle cx="${xToSvg(angle).toFixed(1)}" cy="${yToSvg(newOutput).toFixed(1)}" r="5" fill="var(--accent)" stroke="var(--panel)" stroke-width="2"/>
-    <text x="${left + width / 2}" y="258" fill="var(--sub)" text-anchor="middle" font-size="11">driver input</text>
-    <text x="14" y="${top + height / 2}" fill="var(--sub)" text-anchor="middle" font-size="11" transform="rotate(-90 14 ${top + height / 2})">steering output</text>`;
-  $("inputValue").textContent = `${angle > 0 ? "+" : ""}${angle}°`;
-  $("oldOutput").textContent = signed(oldOutput);
-  $("newOutput").textContent = signed(newOutput);
-  $("outputDelta").textContent = signed(newOutput - oldOutput);
-  $("responseChart").setAttribute("aria-label", `入力 ${angle}度。更新前 ${signed(oldOutput)}、更新案 ${signed(newOutput)}。横軸はdriver input、縦軸はsteering output。`);
-  renderSlots(candidate);
+function frame(now) {
+  // A tab that was in the background goes on where it was instead of catching up.
+  owedTicks += Math.min(now - lastFrame, 100) / 1000 / TICK_S * Number($("speed").value);
+  lastFrame = now;
+  const ticks = Math.floor(owedTicks);
+  owedTicks -= ticks;
+  step(ticks);
+  refresh();
+  requestAnimationFrame(frame);
 }
 
-function driverInputAt(time) {
-  if (time < 1) return 0;
-  if (time < 2) return 18;
-  if (time < 3) return -18;
-  if (time < 4) return 18;
-  return 0;
-}
+// ---------------------------------------------------------------- display
 
-function simulateDrive(image) {
-  const path = [];
-  let x = 0, y = 0, heading = 0;
-  const sampleCount = Math.round(DRIVE_DURATION / DRIVE_STEP);
-  for (let index = 0; index <= sampleCount; index += 1) {
-    const time = index * DRIVE_STEP;
-    const fraction = time / DRIVE_DURATION;
-    const speed = fraction > 0.88 ? DRIVE_SPEED * (1 - fraction) / 0.12 : DRIVE_SPEED;
-    const input = driverInputAt(time);
-    const steer = steeringOutput(image, input);
-    const yawRate = (speed / DRIVE_WHEELBASE) * Math.tan((steer * Math.PI) / 180);
-    heading += yawRate * DRIVE_STEP;
-    x += speed * Math.cos(heading) * DRIVE_STEP;
-    y += speed * Math.sin(heading) * DRIVE_STEP;
-    path.push({ x, y, heading, time, input, steer, speed });
+function refresh() {
+  wasm.sdv_update_status_json();
+  view = JSON.parse(buffer());
+  wasm.sdv_update_log_jsonl();
+  const log = buffer();
+  events = log.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+  renderDrive();
+  if (log !== shownLog) {
+    shownLog = log;
+    renderLog();
+    renderCheck();
   }
-  return path;
+  renderUpdate();
+  renderSlots();
 }
 
-function routeDeviation(first, second) {
-  if (!first.length || !second.length) return 0;
+function setText(element, text) {
+  if (element.textContent !== text) element.textContent = text; // do not disturb screen readers every frame
+}
+
+function renderDrive() {
+  const o = out();
+  const safety = SAFETY[o[OUT.state]] ?? "?";
+  const moving = o[OUT.v] !== 0;
+  const what = view.in_progress ? "停車中 · 更新中" : moving ? "走行中" : "停車中";
+  setText($("driveState"), safety === "NORMAL" ? what : `${what} · ${safety}`);
+  $("driveState").classList.toggle("moving", moving);
+  $("driveState").classList.toggle("bad", safety !== "NORMAL");
+  setText($("driveSpeed"), `${(Math.abs(o[OUT.v]) * 3.6).toFixed(1)} km/h`);
+  setText($("software"), `ステアリング ECU v${steering().active_version}`);
+  $("drive").disabled = Boolean(course) || view.in_progress || estop || moving || safety !== "NORMAL";
+  $("estop").disabled = false;
+  $("estop").setAttribute("aria-pressed", String(estop));
+  setText($("estop"), estop ? "E-STOP を解除" : "E-STOP");
+
+  const [before, after] = shownRuns();
+  setText($("legendOld"), before ? `前の走行（v${before.version}）` : "前の走行");
+  setText($("legendNew"), after ? `今回の走行（v${after.version}）` : "今回の走行");
+  setText($("routeDelta"), !after ? "まず 1 回走ってください。"
+    : course ? "走行中です。"
+      : !before ? "更新してから、もう一度走ると、違いを比べられます。"
+        : `同じ操作での軌跡のずれは、最大 ${routeDifference(before, after).toFixed(2)} m です。`);
+  drawScene(before, after);
+  drawSteerChart(before, after);
+}
+
+const steering = () => view.ecus[STEERING];
+
+/** [previous, current]; the run under way counts as the current one. */
+function shownRuns() {
+  const all = course ? [...runs, course.run] : runs;
+  return all.length > 1 ? all.slice(-2) : [undefined, all[0]];
+}
+
+function routeDifference(first, second) {
+  const count = Math.min(first.points.length, second.points.length);
   let max = 0;
-  const count = Math.min(first.length, second.length);
-  for (let index = 0; index < count; index += 1) {
-    max = Math.max(max, Math.hypot(first[index].x - second[index].x, first[index].y - second[index].y));
+  for (let i = 0; i < count; i += 1) {
+    max = Math.max(max, Math.hypot(first.points[i].x - second.points[i].x, first.points[i].y - second.points[i].y));
   }
   return max;
 }
 
-function renderDriveControls() {
-  const moving = drivePhase === "before" || drivePhase === "after";
-  const busy = moving || updating;
-  const speedKph = (vehicleSpeed * 3.6).toFixed(1);
-  const message = updating
-    ? "停車中 · FOTA更新中"
-    : moving
-      ? `走行中${vehicleSpeed < DRIVE_SPEED * 0.5 ? "・制動中" : drivePhase === "before" ? "（更新前）" : "（更新後）"}`
-      : "停車中";
-  $("driveState").textContent = message;
-  $("driveSpeed").textContent = `${speedKph} km/h`;
-  $("driveState").classList.toggle("moving", moving);
-  $("driveBefore").disabled = busy || baselineTestDone;
-  $("driveAfter").disabled = busy || !updateComplete || afterTestDone;
-  $("runUpdate").disabled = busy || !baselineTestDone || drivePhase !== "parked" || updateComplete;
-  $("resetDemo").disabled = busy;
-  const modeLocked = busy;
-  $("failHealth").disabled = modeLocked;
-  document.querySelectorAll('input[name="variant"]').forEach((input) => { input.disabled = modeLocked; });
-  if (afterPath.length) {
-    $("routeDelta").textContent = `同じ入力での最大軌跡差: ${routeDeviation(beforePath, afterPath).toFixed(2)} m`;
-  } else if (baselineTestDone) {
-    $("routeDelta").textContent = "停車を確認しました。FOTAを開始できます。";
-  } else {
-    $("routeDelta").textContent = "まず更新前の走行をしてください";
-  }
-}
+const reason = (code) => (code ? `（${CODE_TEXT[code] ?? "理由"}: ${code}）` : "");
 
-function cssValue(name) {
-  return getComputedStyle(document.documentElement).getPropertyValue(name).trim();
-}
-
-function drawDriveScene() {
-  const canvas = $("driveCanvas");
-  const rect = canvas.getBoundingClientRect();
-  if (!rect.width || !rect.height) return;
-  const dpr = window.devicePixelRatio || 1;
-  const pixelWidth = Math.round(rect.width * dpr);
-  const pixelHeight = Math.round(rect.height * dpr);
-  if (canvas.width !== pixelWidth || canvas.height !== pixelHeight) {
-    canvas.width = pixelWidth;
-    canvas.height = pixelHeight;
-  }
-  const ctx = canvas.getContext("2d");
-  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-  ctx.clearRect(0, 0, rect.width, rect.height);
-  ctx.fillStyle = cssValue("--bg");
-  ctx.fillRect(0, 0, rect.width, rect.height);
-
-  const fitPaths = [beforePath, afterPath].filter((path) => path.length);
-  const allPoints = fitPaths.flat();
-  const minX = allPoints.length ? Math.min(...allPoints.map((point) => point.x)) : -1;
-  const maxX = allPoints.length ? Math.max(...allPoints.map((point) => point.x)) : 1;
-  const minY = allPoints.length ? Math.min(...allPoints.map((point) => point.y)) : -1;
-  const maxY = allPoints.length ? Math.max(...allPoints.map((point) => point.y)) : 1;
-  const spanX = Math.max(1, maxX - minX);
-  const spanY = Math.max(1, maxY - minY);
-  const scale = Math.min((rect.width - 100) / spanX, (rect.height - 88) / spanY, 95);
-  const centerX = (minX + maxX) / 2;
-  const centerY = (minY + maxY) / 2;
-  const toCanvas = (point) => ({
-    x: rect.width / 2 + (point.x - centerX) * scale,
-    y: rect.height / 2 - (point.y - centerY) * scale,
-  });
-
-  const drawPath = (path, count, color, dash, width) => {
-    if (!path.length || count < 2) return;
-    ctx.beginPath();
-    path.slice(0, count).forEach((point, index) => {
-      const screen = toCanvas(point);
-      if (index === 0) ctx.moveTo(screen.x, screen.y);
-      else ctx.lineTo(screen.x, screen.y);
-    });
-    ctx.strokeStyle = color;
-    ctx.lineWidth = width;
-    ctx.lineCap = "round";
-    ctx.lineJoin = "round";
-    ctx.setLineDash(dash);
-    ctx.stroke();
-    ctx.setLineDash([]);
-  };
-
-  const accent = cssValue("--accent");
-  const muted = cssValue("--sub");
-  const beforeCount = drivePhase === "before" ? Math.min(beforePath.length, driveIndex + 1) : beforePath.length;
-  drawPath(beforePath, beforeCount, muted, [], 3);
-  if (afterPath.length) {
-    const afterCount = drivePhase === "after" ? Math.min(afterPath.length, driveIndex + 1) : afterPath.length;
-    drawPath(afterPath, afterCount, accent, afterTestDone || drivePhase === "after" ? [] : [7, 6], 3);
-  }
-
-  const carPath = drivePhase === "after" && afterPath.length ? afterPath : beforePath;
-  const carIndex = carPath.length
-    ? movingIndex(carPath.length)
-    : 0;
-  const position = carPath[carIndex] || { x: 0, y: 0, heading: 0 };
-  const car = toCanvas(position);
-  ctx.save();
-  ctx.translate(car.x, car.y);
-  ctx.rotate(-position.heading);
-  ctx.fillStyle = "#171c26";
-  ctx.fillRect(-12, -16, 5, 12);
-  ctx.fillRect(7, -16, 5, 12);
-  ctx.fillRect(-12, 6, 5, 12);
-  ctx.fillRect(7, 6, 5, 12);
-  ctx.fillStyle = accent;
-  ctx.beginPath();
-  ctx.moveTo(0, -22);
-  ctx.lineTo(11, -10);
-  ctx.lineTo(10, 17);
-  ctx.lineTo(-10, 17);
-  ctx.lineTo(-11, -10);
-  ctx.closePath();
-  ctx.fill();
-  ctx.fillStyle = "#ffffff";
-  ctx.fillRect(-6, -9, 12, 9);
-  ctx.restore();
-
-  ctx.fillStyle = cssValue("--ink");
-  ctx.font = "600 13px system-ui, sans-serif";
-  ctx.fillText("同じDriver input: straight → right → left → right → straight", 14, 22);
-  ctx.fillStyle = cssValue("--sub");
-  ctx.font = "12px system-ui, sans-serif";
-  ctx.fillText(`仮想車速 ${vehicleSpeed > 0 ? (vehicleSpeed * 3.6).toFixed(1) : "0.0"} km/h`, 14, rect.height - 14);
-  if (updating) {
-    ctx.fillStyle = "rgba(0,0,0,.48)";
-    ctx.fillRect(0, 0, rect.width, rect.height);
-    ctx.fillStyle = "#ffffff";
-    ctx.font = "700 22px system-ui, sans-serif";
-    ctx.textAlign = "center";
-    ctx.fillText("PARKED · FOTA IN PROGRESS", rect.width / 2, rect.height / 2);
-    ctx.textAlign = "start";
-  }
-}
-
-function movingIndex(pathLength) {
-  return drivePhase === "before" || drivePhase === "after"
-    ? Math.min(driveIndex, pathLength - 1)
-    : pathLength - 1;
-}
-
-async function runDriveTest(which) {
-  if (updating || drivePhase !== "parked") return;
-  const isBefore = which === "before";
-  const image = { ...images[activeSlot] };
-  const path = simulateDrive(image);
-  if (isBefore) {
-    baselineImage = image;
-    beforePath = path;
-    afterPath = [];
-    baselineTestDone = false;
-    updateComplete = false;
-    afterTestDone = false;
-  } else {
-    afterPath = path;
-    afterTestDone = false;
-  }
-  drivePhase = which;
-  driveIndex = 0;
-  vehicleSpeed = DRIVE_SPEED;
-  renderDriveControls();
-  drawDriveScene();
-  const interval = 18;
-  for (let index = 0; index < path.length; index += 1) {
-    driveIndex = index;
-    vehicleSpeed = path[index].speed;
-    renderDriveControls();
-    drawDriveScene();
-    await pause(interval);
-  }
-  vehicleSpeed = 0;
-  drivePhase = "parked";
-  if (isBefore) {
-    baselineTestDone = true;
-    setStatus("更新前の走行が終了し、完全停止しました。内容を選び、停車中にFOTAできます。");
-  } else {
-    afterTestDone = true;
-    const changed = baselineImage && imageDescription(baselineImage) !== imageDescription(image);
-    const detail = changed
-      ? `同一入力で最大 ${routeDeviation(beforePath, afterPath).toFixed(2)} m ずれました。`
-      : "rollback後のactive imageなので更新前と同じ軌跡です。";
-    setStatus(`再走行が終了し、完全停止しました。${detail}`, changed ? "ok" : "");
-  }
-  renderDriveControls();
-  drawDriveScene();
-}
-
-function addLog(message) {
-  const item = document.createElement("li");
-  item.textContent = message;
-  $("eventLog").append(item);
+function renderLog() {
+  $("eventLog").replaceChildren(...events.map((event) => {
+    const item = document.createElement("li");
+    const versions = event.event === "rolled_back" ? ` v${event.from_version}` : event.to_version ? ` v${event.from_version} → v${event.to_version}` : "";
+    item.dataset.event = event.event;
+    item.textContent = `${event.t.toFixed(2)} s  ${EVENT_TEXT[event.event] ?? event.event}${versions}${reason(event.detail)}`;
+    return item;
+  }));
   $("eventLog").scrollTop = $("eventLog").scrollHeight;
 }
 
-function setProgress(percent, currentStep = -1, failedStep = -1) {
+/** The events of the latest request, or the single refusal. */
+function latestAttempt() {
+  const start = events.findLastIndex((event) => event.event === "requested" || event.event === "refused");
+  return start < 0 ? [] : events.slice(start);
+}
+
+function renderUpdate() {
+  const attempt = latestAttempt();
+  const names = attempt.map((event) => event.event);
+  const last = attempt.at(-1);
+  // A step is done when the event after it has been seen.
+  const reached = names.includes("committed") ? 6 : names.includes("trial_started") ? 4 : names.includes("staged") ? 3
+    : view.blocks && view.blocks[0] === view.blocks[1] ? 2 : names.includes("requested") ? 1 : 0;
+  const failed = last && FINAL.includes(last.event) && last.event !== "committed";
+  const failedStep = !failed ? -1 : last.event === "rejected" ? 2 : reached;
+  document.querySelectorAll(".flowstep").forEach((element, index) => {
+    element.classList.toggle("done", index < (failed ? failedStep : reached));
+    element.classList.toggle("current", view.in_progress && !failed && index === reached);
+    element.classList.toggle("failed", index === failedStep);
+  });
+  const percent = view.blocks ? Math.round((100 * view.blocks[0]) / view.blocks[1]) : names.includes("staged") || last?.event === "rejected" ? 100 : 0;
   $("progressFill").style.width = `${percent}%`;
   $("progress").setAttribute("aria-valuenow", String(percent));
-  document.querySelectorAll(".flowstep").forEach((step, index) => {
-    step.classList.toggle("done", index < currentStep || (failedStep >= 0 && index < failedStep) || (currentStep === -1 && percent === 100));
-    step.classList.toggle("current", index === currentStep);
-    step.classList.toggle("failed", index === failedStep);
-  });
+
+  let message = "パッケージを選んで、停車中に更新してください。";
+  if (last?.event === "receiving" && view.blocks) message = `転送中: ${view.blocks[0]} / ${view.blocks[1]} ブロック${$("cutChannel").checked ? "（通信が切れています）" : ""}`;
+  else if (last?.event === "staged" && steering().error) message = `起動に失敗したので、元のソフトで起動し直しています${reason(steering().error)}`;
+  else if (last) message = `${EVENT_TEXT[last.event]}${reason(last.detail)}`;
+  setText($("status"), message);
+  $("status").className = `status${failed ? " fail" : last?.event === "committed" ? " ok" : ""}`;
+
+  $("runUpdate").disabled = false;
+  $("cancelUpdate").disabled = !view.in_progress;
+  $("reset").disabled = Boolean(course);
 }
 
-function setStatus(message, kind = "") {
-  $("status").className = `status${kind ? ` ${kind}` : ""}`;
-  $("status").textContent = message;
+/** What the slot that is not active holds, told from the log. */
+function otherSlot() {
+  const last = events.findLast((event) => ["staged", "committed", "rolled_back"].includes(event.event));
+  if (!last) return "空";
+  return last.event === "committed" ? `v${last.from_version} · 前のソフト` : `v${last.to_version} · 使わない`;
 }
 
-function setBusy(busy) {
-  updating = busy;
-  renderDriveControls();
-  drawDriveScene();
-}
-
-const pause = (ms) => new Promise((resolve) => window.setTimeout(resolve, ms));
-
-async function runUpdate() {
-  if (updating || !baselineTestDone || drivePhase !== "parked" || updateComplete) return;
-  setBusy(true);
-  $("eventLog").replaceChildren();
-  setProgress(0);
-  lastComparison = null;
-  renderChart();
-  const oldActive = activeSlot;
-  const baseline = { ...images[oldActive] };
-  const targetSlot = oldActive === "A" ? "B" : "A";
-  const mode = selectedMode();
-  const candidate = nextImage(mode);
-  const modeLabel = mode === "constant" ? "gain変更" : "steeringロジック変更";
-  const steps = [
-    ["署名検証: release keyでpackageを確認", 14],
-    [`${modeLabel} packageをSlot ${targetSlot}へstaging`, 32],
-    ["readback digestがmanifestと一致", 50],
-    [`Slot ${targetSlot}をtrial起動（出力hold中）`, 67],
-    ["Steering ECU healthを3 cycle確認", 86],
-    [`trial metadataをcommitしてSlot ${targetSlot}をactiveに設定`, 100],
-  ];
-
-  try {
-    for (let index = 0; index < steps.length; index += 1) {
-      const [message, progress] = steps[index];
-      setProgress(progress, index);
-      setStatus(message);
-      addLog(message);
-      if (index === 1) {
-        images[targetSlot] = candidate;
-        failedSlot = null;
-        renderSlots(candidate, targetSlot);
-      }
-      await pause(620);
-      if (index === 4 && $("failHealth").checked) {
-        failedSlot = targetSlot;
-        lastComparison = { baseline, candidate: { ...candidate }, mode };
-        updateComplete = true;
-        afterPath = simulateDrive(images[activeSlot]);
-        setProgress(progress, -1, index);
-        addLog("health check failed; trial metadata cleared");
-        addLog(`rollback: Slot ${oldActive} remains active`);
-        setStatus(`health check失敗。Slot ${oldActive}のactive imageを維持し、candidateをrollbackしました。`, "fail");
-        renderChart();
-        renderDriveControls();
-        drawDriveScene();
-        return;
-      }
-      if (index === 5) {
-        activeSlot = targetSlot;
-        failedSlot = null;
-        lastComparison = { baseline, candidate: { ...candidate }, mode };
-        renderChart();
-      }
-    }
-
-    setProgress(100, -1);
-    updateComplete = true;
-    afterPath = simulateDrive(images[activeSlot]);
-    setStatus(`更新成功。Slot ${targetSlot} v${candidate.version}をactiveにcommitしました。旧slotはrollback用に残っています。`, "ok");
-    renderChart();
-    renderDriveControls();
-    drawDriveScene();
-  } finally {
-    setBusy(false);
+function renderSlots() {
+  const ecu = steering();
+  for (const slot of ["A", "B"]) {
+    const card = $(`slot${slot}`);
+    const active = slot === ecu.active_slot;
+    const trial = !active && Boolean(ecu.trial_version);
+    card.classList.toggle("active", active);
+    card.classList.toggle("trial", trial);
+    setText(card.querySelector(".slotstate"), active ? "使用中" : trial ? "試験中" : "予備");
+    setText(card.querySelector("p"), active ? `v${ecu.active_version}` : trial ? `v${ecu.trial_version}` : otherSlot());
   }
+  setText($("activeSummary"), `使用中: Slot ${ecu.active_slot} · v${ecu.active_version}`);
 }
 
-function resetDemo() {
-  if (updating || drivePhase === "before" || drivePhase === "after") return;
-  images = cloneImages(initialImages);
-  activeSlot = "A";
-  failedSlot = null;
-  lastComparison = null;
-  drivePhase = "parked";
-  driveIndex = 0;
-  vehicleSpeed = 0;
-  baselineTestDone = false;
-  updateComplete = false;
-  afterTestDone = false;
-  baselineImage = null;
-  beforePath = [];
-  afterPath = [];
-  document.querySelector('input[name="variant"][value="constant"]').checked = true;
-  $("failHealth").checked = false;
-  $("inputAngle").value = 18;
-  $("eventLog").replaceChildren();
-  setProgress(0);
-  setStatus("先に「更新前のテスト走行」を行い、車両を停止させてください。");
-  renderChart();
-  renderDriveControls();
-  drawDriveScene();
+const selected = () => document.querySelector('input[name="package"]:checked').value;
+
+/** Ask the ECU's own checks about the selected package, without sending it. */
+function renderCheck() {
+  withText(selected(), (p, n) => wasm.sdv_update_check(STEERING, p, n));
+  const { error, version } = JSON.parse(buffer());
+  setText($("check"), error ? `事前の確認: 送ると拒否されます${reason(error)}` : `事前の確認: 署名・中身・版は正しい（v${version}）。動くかどうかは、試験起動で分かります。`);
 }
 
-document.querySelectorAll('input[name="variant"]').forEach((input) => input.addEventListener("change", () => {
-  lastComparison = null;
-  renderChart();
-}));
-$("inputAngle").addEventListener("input", renderChart);
-$("runUpdate").addEventListener("click", runUpdate);
-$("driveBefore").addEventListener("click", () => runDriveTest("before"));
-$("driveAfter").addEventListener("click", () => runDriveTest("after"));
-$("resetDemo").addEventListener("click", resetDemo);
-renderChart();
-renderDriveControls();
-drawDriveScene();
-window.addEventListener("resize", drawDriveScene);
+const cssValue = (name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+
+function drawScene(before, after) {
+  const canvas = $("driveCanvas");
+  const { width, height } = canvas.getBoundingClientRect();
+  if (!width || !height) return;
+  const dpr = window.devicePixelRatio || 1;
+  canvas.width = Math.round(width * dpr);
+  canvas.height = Math.round(height * dpr);
+  const ctx = canvas.getContext("2d");
+  ctx.scale(dpr, dpr);
+
+  // A fixed frame around the course, wide enough for every software here.
+  const scale = Math.min((width - 60) / 8, (height - 50) / 4);
+  const toCanvas = ({ x, y }) => [width / 2 + (x - 3.6) * scale, height / 2 - (y - 1.2) * scale];
+  ctx.lineWidth = 3;
+  ctx.lineJoin = "round";
+  for (const [run, color] of [[before, cssValue("--sub")], [after, cssValue("--accent")]]) {
+    if (!run) continue;
+    ctx.beginPath();
+    run.points.forEach((point) => ctx.lineTo(...toCanvas(point)));
+    ctx.strokeStyle = color;
+    ctx.stroke();
+  }
+
+  const car = after?.points.at(-1) ?? { x: 0, y: 0, yaw: 0 };
+  ctx.save();
+  ctx.translate(...toCanvas(car));
+  ctx.rotate(-car.yaw);
+  ctx.fillStyle = estop ? cssValue("--bad") : cssValue("--accent");
+  ctx.beginPath();
+  ctx.moveTo(18, 0);
+  ctx.lineTo(8, -9);
+  ctx.lineTo(-14, -9);
+  ctx.lineTo(-14, 9);
+  ctx.lineTo(8, 9);
+  ctx.fill();
+  ctx.restore();
+}
+
+function drawSteerChart(before, after) {
+  const left = 46, right = 12, top = 24, bottom = 26, w = 640, h = 200, maxRad = 0.3;
+  const x = (t) => left + (t / COURSE_S) * (w - left - right);
+  const y = (rad) => top + ((maxRad - rad) / (2 * maxRad)) * (h - top - bottom);
+  const lines = [-0.2, 0, 0.2].map((rad) => `<line x1="${left}" y1="${y(rad)}" x2="${w - right}" y2="${y(rad)}" stroke="var(--line)"/><text x="${left - 6}" y="${y(rad) + 4}" text-anchor="end" fill="var(--sub)" font-size="11">${rad.toFixed(1)}</text>`);
+  const ticks = [0, 2, 4, 6].map((t) => `<text x="${x(t)}" y="${h - 8}" text-anchor="middle" fill="var(--sub)" font-size="11">${t} s</text>`);
+  const path = (run, color) => (run?.points.length ? `<polyline fill="none" stroke="${color}" stroke-width="2.5" stroke-linejoin="round" points="${run.points.filter((p, i) => i % 5 === 0 && p.t <= COURSE_S).map((p) => `${x(p.t).toFixed(1)},${y(p.steer).toFixed(1)}`).join(" ")}"/>` : "");
+  $("steerChart").innerHTML = `<text x="${left}" y="14" fill="var(--sub)" font-size="12">ECU が出した舵角 [rad]（+ は左）</text>${lines.join("")}${ticks.join("")}${path(before, "var(--sub)")}${path(after, "var(--accent)")}`;
+}
+
+// ---------------------------------------------------------------- controls
+
+$("drive").addEventListener("click", () => {
+  const o = out();
+  course = { t: 0, origin: { x: o[OUT.x], y: o[OUT.y], yaw: o[OUT.yaw] }, run: { version: steering().active_version, points: [] } };
+});
+$("estop").addEventListener("click", () => {
+  estop = !estop;
+  wasm.sdv_set_estop(estop ? 1 : 0);
+});
+$("runUpdate").addEventListener("click", () => withText(selected(), (p, n) => wasm.sdv_update_start(STEERING, p, n)));
+$("cancelUpdate").addEventListener("click", () => wasm.sdv_update_cancel());
+$("cutChannel").addEventListener("change", applyChannel);
+$("reset").addEventListener("click", reset);
+document.querySelectorAll('input[name="package"]').forEach((input) => input.addEventListener("change", renderCheck));
+
+load().catch((error) => {
+  $("status").className = "status fail";
+  $("status").textContent = `シミュレータを読み込めませんでした（${error.message}）。ローカルで開くときは web/README.md の手順で sdv_core.wasm を用意し、http で配信してください。`;
+  $("driveState").textContent = "停止";
+});

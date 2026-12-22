@@ -47,7 +47,7 @@ for (const [file, events] of GOLDEN) {
 }
 
 // ---- 2) scenario cases with expectations ----
-const packages = join(here, "packages");
+const packages = join(here, "../../web/sim-packages");
 for (const file of readdirSync(packages).filter((f) => f.endsWith(".sdvf"))) addPackage(file.replace(".sdvf", ""), readFileSync(join(packages, file)));
 const dir = join(here, "scenarios");
 for (const file of readdirSync(dir).filter((f) => f.endsWith(".json")).sort()) {
