@@ -5,7 +5,6 @@ pub mod bus;
 pub mod config;
 pub mod config_log;
 pub mod failsafe;
-#[cfg(feature = "fota-simulator")]
 pub mod fota;
 pub mod model;
 pub mod nvm;

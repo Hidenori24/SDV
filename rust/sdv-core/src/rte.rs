@@ -3,6 +3,8 @@
 //! One `Rte` instance per ECU; SWCs only talk to each other through it
 //! (`Rte_Read_*` / `Rte_Write_*` in the C++ code base).
 
+use crate::fota::auth::AuthenticatedCtrl;
+use crate::fota::ecu::UpdateStatus;
 use crate::model::{step_gear, Gear, GearParams, GearState, VehicleState};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -56,6 +58,10 @@ pub struct Rte {
     pub rx_age: RxAge,
     /// The engaged gear. Only the VCU, which selects it (ADR-0007), uses this.
     pub gear: GearState,
+    /// Received UpdateCtrl that the ECU's updater has not taken yet.
+    pub update_ctrl: Option<AuthenticatedCtrl>,
+    /// Received UpdateStatus that the VCU has not taken yet: [engine, brake, steering].
+    pub update_status: [Option<UpdateStatus>; 3],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]

@@ -363,6 +363,8 @@ dependencies = [
 name = "sdv-core"
 version = "0.1.0"
 dependencies = [
+ "sdv-fota",
+ "sdv-sec",
  "serde",
  "serde_json",
 ]
@@ -379,6 +381,14 @@ dependencies = [
  "serde_json",
  "tiny_http",
  "tungstenite",
+]
+
+[[package]]
+name = "sdv-fota"
+version = "0.1.0"
+dependencies = [
+ "sdv-sec",
+ "serde",
 ]
 
 [[package]]

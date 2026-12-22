@@ -53,8 +53,6 @@ jobs:
           targets: wasm32-unknown-unknown
       - name: cargo test (includes C++ golden log cross-check)
         run: cargo test
-      - name: cargo test (FOTA campaign against simulated vehicle state)
-        run: cargo test --features fota-simulator
       - name: cargo test (FOTA service and Pi 5/Linux backend)
         run: cargo test --manifest-path ../sdv-fota/Cargo.toml
       - name: cargo test (PiCar-X actuator mapping)
@@ -95,7 +93,6 @@ jobs:
             echo "== $crate"
             cargo clippy --manifest-path rust/$crate/Cargo.toml --all-targets
           done
-          cargo clippy --manifest-path rust/sdv-core/Cargo.toml --all-targets --features fota-simulator
       - name: Shared Model test vectors are up to date with their generator (#183)
         run: |
           python3 -I tools/vectors/gen_model_vectors.py

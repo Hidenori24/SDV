@@ -19,7 +19,7 @@
 | 対象 | コマンド |
 |---|---|
 | C++（Catch2 / ctest） | `cmake -S . -B build && cmake --build build -j && ctest --test-dir build --output-on-failure` |
-| Rust: sdv-core | `cd rust/sdv-core && cargo test`（C++ の基準ログとの全行照合を含む）、`cargo test --features fota-simulator` |
+| Rust: sdv-core | `cd rust/sdv-core && cargo test`（C++ の基準ログとの全行照合、シミュレータの FOTA を含む） |
 | Rust: sdv-fota | `cargo test --manifest-path rust/sdv-fota/Cargo.toml`（`--features host-signing`、`cargo check --no-default-features`、`rust/sdv-fota/tests/c_smoke.sh` も CI で実行） |
 | Rust: sdv-picarx | `cargo test --manifest-path rust/sdv-picarx/Cargo.toml` |
 | Rust: sdv-sec | `cd rust/sdv-sec && cargo test --features sign && ./tests/c_smoke.sh` |
@@ -57,7 +57,7 @@ Model 層（Engine / Brake / Steering の式、車両の 1 ステップ、タイ
 `.github/workflows/ci.yml`（PRと `main` への push で実行）:
 
 - `cpp-tests`: ビルドと `ctest`
-- `rust-tests`: `sdv-core` の `cargo test`（`fota-simulator` を含む）、`sdv-fota`、`sdv-picarx`、ホスト用署名ツール、no_std チェック、Classic 向け C ABI のスモークテスト、WASM ビルド
+- `rust-tests`: `sdv-core` の `cargo test`、`sdv-fota`、`sdv-picarx`、ホスト用署名ツール、no_std チェック、Classic 向け C ABI のスモークテスト、WASM ビルド
 - `lint`: 全 crate の `cargo fmt --check` と `cargo clippy --all-targets`（**clippy のエラーは失敗、警告は当面許容**。`sdv-fota` / `sdv-picarx` には既存の警告が残っている。新しいコードで警告を増やさない。削減は別 PR で進め、いずれ `-D warnings` にする）
 - `sec-tests`: `sdv-sec` の既知の値・フレーム MAC・ヘッダ一致、no_std の WASM ビルド、C ABI スモークテスト
 - `integration`: ビルド済みの `sdv_core.wasm` を Node で動かす結合テスト（C++ の基準ログの全行再現 + シナリオ + 期待値）

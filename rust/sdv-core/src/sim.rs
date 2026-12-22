@@ -5,11 +5,17 @@
 use crate::bus::{Bus, Frame, Node};
 use crate::config::Config;
 use crate::failsafe::{self, FailsafeParams, FailsafeStatus};
+use crate::fota::auth::AuthenticatedCtrl;
+use crate::fota::channel::{ChannelMessage, UpdateChannel};
+use crate::fota::ecu::{EcuUpdater, UpdateStatus};
+use crate::fota::image::LogicalImage;
+use crate::fota::vcu::{UpdateManager, UpdateOrder, UpdateRefusal};
 use crate::model::*;
 use crate::rte::Rte;
 use crate::safety::SwcStatus;
 use crate::scenario::{Action, Event, Scenario, Target};
 use crate::swc::*;
+use sdv_fota::{CampaignState, Ecu as UpdateTarget, VehicleConditions, VehicleSafety};
 
 pub use crate::rte::{ActuatorCmd, DriverInput, Safety, SystemState};
 
@@ -59,6 +65,9 @@ pub enum Component {
 
 pub const DT_10MS: f32 = 0.010;
 pub const DT_100MS_MS: u32 = 100;
+const DT_10MS_MS: u32 = 10;
+/// Speed below which the VCU takes the car as stopped (precondition of an update).
+pub const STOPPED_SPEED_EPSILON_MPS: f32 = 0.01;
 
 /// An ECU = its own RTE + the SWCs allocated to it + alive counter + fault-injection flag.
 struct Ecu<S> {
@@ -79,11 +88,28 @@ impl<S> Ecu<S> {
     }
 }
 
-/// VCU / gateway ECU: DriverInput + Safety (watchdog).
+/// VCU / gateway ECU: DriverInput + Safety (watchdog) + update manager.
 struct Vcu {
     rte: Rte,
     safety_swc: SafetySwc,
+    updates: UpdateManager,
     stalled: bool,
+}
+
+/// The resident updater of an ECU and what it last reported.
+struct Updater {
+    ecu: EcuUpdater,
+    reported: UpdateStatus,
+}
+
+impl Updater {
+    fn new(target: UpdateTarget, config: &Config) -> Self {
+        let ecu = EcuUpdater::new(target, config.schema);
+        Self {
+            reported: ecu.status(),
+            ecu,
+        }
+    }
 }
 
 /// Fixed ECU layout of ADR-0002 plan A:
@@ -96,6 +122,9 @@ pub struct Sim {
     steering: Ecu<SteeringSwc>,
     plant: Ecu<VehicleDynamicsSwc>,
     bus: Bus,
+    /// [engine, brake, steering]
+    updaters: [Updater; 3],
+    update_channel: UpdateChannel,
     failsafe: FailsafeParams,
     /// true: DriverInput follows the built-in demo scenario (like the C++ app);
     /// false: the input is controlled from outside (GUI).
@@ -121,6 +150,7 @@ impl Sim {
             vcu: Vcu {
                 rte: Rte::default(),
                 safety_swc: SafetySwc::new(config.safety_params()),
+                updates: UpdateManager::default(),
                 stalled: false,
             },
             engine: Ecu::with_swc(EngineSwc::new(config.engine_params())),
@@ -128,6 +158,13 @@ impl Sim {
             steering: Ecu::with_swc(SteeringSwc::new(config.steering_params())),
             plant: Ecu::with_swc(VehicleDynamicsSwc::new(config.vehicle_params())),
             bus: Bus::new(0),
+            updaters: [
+                UpdateTarget::Engine,
+                UpdateTarget::Brake,
+                UpdateTarget::Steering,
+            ]
+            .map(|target| Updater::new(target, &config)),
+            update_channel: UpdateChannel::default(),
             failsafe: config.failsafe_params(),
             config,
             use_scenario: false,
@@ -309,6 +346,152 @@ impl Sim {
         self.set_config(config);
     }
 
+    // ---- software update (ADR-0005) ----
+
+    /// Hand packages to the VCU, which updates the ECUs one after the other.
+    pub fn start_update(&mut self, orders: Vec<UpdateOrder>) -> Result<(), UpdateRefusal> {
+        if self.vcu.stalled {
+            return Err(UpdateRefusal::VcuStopped);
+        }
+        let conditions = self.update_conditions();
+        self.vcu.updates.start(orders, conditions)
+    }
+
+    pub fn cancel_update(&mut self) {
+        self.vcu.updates.cancel();
+    }
+
+    pub fn update_state(&self) -> CampaignState {
+        self.vcu.updates.state()
+    }
+
+    /// True until every ECU involved has settled, also after an abort. The driver's input is zero
+    /// for that time.
+    pub fn update_in_progress(&self) -> bool {
+        self.vcu.updates.in_progress()
+    }
+
+    /// Update status of an ECU as the ECU itself sees it.
+    pub fn update_status(&self, node: Node) -> Option<UpdateStatus> {
+        Some(self.updaters[ecu_index(node)?].ecu.status())
+    }
+
+    /// Version of the active (committed) software of an ECU.
+    pub fn ecu_version(&self, node: Node) -> Option<&str> {
+        Some(self.updaters[ecu_index(node)?].ecu.active_version())
+    }
+
+    pub fn set_update_channel_delay_ticks(&mut self, ticks: u64) {
+        self.update_channel.faults.delay_ticks = ticks;
+    }
+    pub fn set_update_channel_loss_permille(&mut self, permille: u32) {
+        self.update_channel.faults.set_loss_permille(permille);
+    }
+    pub fn set_update_channel_down(&mut self, down: bool) {
+        self.update_channel.faults.down = down;
+    }
+
+    /// Fault injection: a frame that somebody else puts on the vehicle bus.
+    pub fn inject_update_ctrl(&mut self, frame: AuthenticatedCtrl) {
+        self.bus.send(self.tick, Frame::UpdateCtrl(frame));
+    }
+
+    /// The preconditions of an update, from the signals that the VCU has.
+    fn update_conditions(&self) -> VehicleConditions {
+        let rte = &self.vcu.rte;
+        VehicleConditions {
+            stopped: rte.state.v.abs() <= STOPPED_SPEED_EPSILON_MPS,
+            safety: if rte.estop_active() {
+                VehicleSafety::EStop
+            } else if rte.safety.system_state == SystemState::Degraded {
+                VehicleSafety::Degraded
+            } else {
+                VehicleSafety::Normal
+            },
+            other_update_active: false,
+        }
+    }
+
+    /// VCU, every 10 ms: take the answers of the ECUs, check the preconditions again, send.
+    fn step_update_manager(&mut self) {
+        let conditions = self.update_conditions();
+        for status in std::mem::take(&mut self.vcu.rte.update_status)
+            .into_iter()
+            .flatten()
+        {
+            self.vcu.updates.on_status(status, conditions);
+        }
+        let [engine, brake, steering, _] = self.swc_status().map(|s| s.silent_ms);
+        let out = self
+            .vcu
+            .updates
+            .step(DT_10MS_MS, conditions, [engine, brake, steering]);
+        if let Some(ctrl) = out.ctrl {
+            self.bus.send(self.tick, Frame::UpdateCtrl(ctrl));
+        }
+        if let Some(block) = out.block {
+            self.update_channel
+                .send(self.tick, ChannelMessage::Block(block));
+        }
+    }
+
+    fn deliver_update_channel(&mut self) {
+        for message in self.update_channel.deliver(self.tick) {
+            match message {
+                ChannelMessage::Block(block) => {
+                    let ack = self
+                        .updaters
+                        .iter_mut()
+                        .zip([
+                            self.engine.stalled,
+                            self.brake.stalled,
+                            self.steering.stalled,
+                        ])
+                        .filter(|(_, stalled)| !stalled)
+                        .find_map(|(updater, _)| updater.ecu.on_block(&block));
+                    if let Some(ack) = ack {
+                        self.update_channel
+                            .send(self.tick, ChannelMessage::Ack(ack));
+                    }
+                }
+                ChannelMessage::Ack(ack) => {
+                    if !self.vcu.stalled {
+                        self.vcu.updates.on_ack(ack);
+                    }
+                }
+            }
+        }
+    }
+
+    /// Run the resident updater of a powered ECU for one tick. Returns the software that the ECU
+    /// executes now, or `None` when it executes none (it restarts, or the software ran away).
+    fn step_updater(&mut self, node: Node) -> Option<LogicalImage> {
+        let updater = &mut self.updaters[ecu_index(node)?];
+        let rte = match node {
+            Node::Engine => &mut self.engine.rte,
+            Node::Brake => &mut self.brake.rte,
+            _ => &mut self.steering.rte,
+        };
+        let received = rte.update_ctrl.take();
+        if let Some(frame) = received {
+            updater.ecu.on_frame(&frame);
+        }
+        if updater.ecu.tick(DT_10MS_MS) {
+            // Restarted: no signal of the time before survives.
+            *rte = Rte::default();
+            if node == Node::Steering {
+                self.steering.swc = SteeringSwc::new(self.config.steering_params());
+            }
+        }
+        let status = updater.ecu.status();
+        let app = updater.ecu.app().copied();
+        if !updater.ecu.rebooting() && (received.is_some() || status != updater.reported) {
+            updater.reported = status;
+            self.bus.send(self.tick, Frame::UpdateStatus(status));
+        }
+        app.filter(|image| image.sends_alive)
+    }
+
     fn deliver(&mut self) {
         for (to, frame) in self.bus.deliver(self.tick) {
             frame.apply(self.rte_mut(to));
@@ -345,18 +528,31 @@ impl Sim {
             ecu_rte.rx_age.safety = ecu_rte.rx_age.safety.saturating_add(1);
         }
         if !self.vcu.stalled {
-            let input = self.vcu.rte.select_gear(dt, &GearParams::default());
+            let mut input = self.vcu.rte.select_gear(dt, &GearParams::default());
+            if self.vcu.updates.holds_input(input.throttle) {
+                input = DriverInput {
+                    gear: input.gear,
+                    ..DriverInput::default()
+                };
+            }
             self.bus.send(i, Frame::Safety(self.vcu.rte.safety));
             if i % 2 == 1 {
                 self.bus.send(i, Frame::DriverInput(input));
             }
+            self.step_update_manager();
         }
         self.deliver();
+        self.deliver_update_channel();
 
         // Phase 1: ECUs
-        if !self.engine.stalled {
+        let image = (!self.engine.stalled)
+            .then(|| self.step_updater(Node::Engine))
+            .flatten();
+        if let Some(image) = image {
             failsafe::apply(&mut self.engine.rte, &self.failsafe);
             self.engine.swc.main_10ms(&mut self.engine.rte);
+            let cmd = &mut self.engine.rte.cmd.drive_accel_cmd;
+            *cmd = image.limit(*cmd);
             self.engine.alive += 1;
             self.bus
                 .send(i, Frame::CmdDrive(self.engine.rte.cmd.drive_accel_cmd));
@@ -368,9 +564,14 @@ impl Sim {
                 },
             );
         }
-        if !self.brake.stalled {
+        let image = (!self.brake.stalled)
+            .then(|| self.step_updater(Node::Brake))
+            .flatten();
+        if let Some(image) = image {
             failsafe::apply(&mut self.brake.rte, &self.failsafe);
             self.brake.swc.main_10ms(&mut self.brake.rte);
+            let cmd = &mut self.brake.rte.cmd.brake_decel_cmd;
+            *cmd = image.limit(*cmd);
             self.brake.alive += 1;
             self.bus
                 .send(i, Frame::CmdBrake(self.brake.rte.cmd.brake_decel_cmd));
@@ -382,9 +583,14 @@ impl Sim {
                 },
             );
         }
-        if !self.steering.stalled {
+        let image = (!self.steering.stalled)
+            .then(|| self.step_updater(Node::Steering))
+            .flatten();
+        if let Some(image) = image {
             failsafe::apply(&mut self.steering.rte, &self.failsafe);
             self.steering.swc.main_10ms(&mut self.steering.rte, dt);
+            let cmd = &mut self.steering.rte.cmd.steer_angle_cmd;
+            *cmd = image.limit(*cmd);
             self.steering.alive += 1;
             self.bus
                 .send(i, Frame::CmdSteer(self.steering.rte.cmd.steer_angle_cmd));
@@ -433,6 +639,16 @@ impl Sim {
         }
         self.tick += 1;
         row
+    }
+}
+
+/// Position of an updatable ECU in the per-ECU arrays.
+fn ecu_index(node: Node) -> Option<usize> {
+    match node {
+        Node::Engine => Some(0),
+        Node::Brake => Some(1),
+        Node::Steering => Some(2),
+        Node::Vcu | Node::Plant => None,
     }
 }
 
