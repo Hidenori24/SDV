@@ -2,7 +2,6 @@ use std::env;
 use std::fs;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd};
-use std::os::unix::fs::{FileTypeExt, MetadataExt};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -11,9 +10,7 @@ use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use sdv_core::platform::{PlatformInputs, VehicleExecutor, VehiclePlatform};
-use sdv_core::rte::ActuatorCmd;
-use sdv_core::runtime::VehicleActuation;
+use sdv_core::platform::{VehicleExecutor, VehiclePlatform};
 use sdv_core::runtime::{VehicleRuntime, VirtualEcuId};
 use sdv_core::runtime_host::{self, SystemClock, ECU_PERIOD};
 use sdv_picarx::demo::{Greeting, Variant};
@@ -21,12 +18,15 @@ use sdv_picarx::ecu_process_coordinator::{
     CandidateRouteOperation, CandidateRouteRequest, EcuProcessCoordinator,
     EcuProcessVehicleExecutor,
 };
+use sdv_picarx::health::{observation_for, HealthServer, RuntimeHealth};
 use sdv_picarx::linux_gpio::LinuxMotorDirections;
 use sdv_picarx::linux_i2c::I2cTransport;
 use sdv_picarx::linux_input::{Error as InputError, UnixDatagramInputSource};
+use sdv_picarx::linux_led::{BlinkingLed, LinuxLed};
 use sdv_picarx::output_hold::StickyOutputHold;
 use sdv_picarx::robothat::{Actuators, MotorCalibration};
 use sdv_picarx::telemetry::{TelemetryPlatform, TelemetrySender};
+use sdv_picarx::vehicle_host::HealthReportingPlatform;
 use sdv_picarx::{Calibration, InputSource, PiCarX, RobotHat};
 use serde::Deserialize;
 use signal_hook::consts::{SIGINT, SIGTERM};
@@ -166,79 +166,6 @@ struct VehicleConfig {
     steering_center_degrees: f32,
     steering_direction: f32,
     max_forward_power: f32,
-}
-
-struct RuntimeHealth {
-    started_at: Instant,
-    last_cycle_ms: std::sync::atomic::AtomicU64,
-    saw_cycle: AtomicBool,
-    stationary: AtomicBool,
-    max_age: Duration,
-    stationary_speed_tolerance_mps: f32,
-    stationary_throttle_tolerance: f32,
-    never_ready: bool,
-}
-
-impl RuntimeHealth {
-    /// A deliberately broken demo build: it runs, but never reports healthy (its FOTA trial fails).
-    fn with_never_ready(mut self, never_ready: bool) -> Self {
-        self.never_ready = never_ready;
-        self
-    }
-
-    fn is_stationary(&self) -> bool {
-        self.stationary.load(Ordering::Acquire)
-    }
-
-    fn new(
-        max_age: Duration,
-        stationary_speed_tolerance_mps: f32,
-        stationary_throttle_tolerance: f32,
-    ) -> Self {
-        Self {
-            started_at: Instant::now(),
-            last_cycle_ms: std::sync::atomic::AtomicU64::new(0),
-            saw_cycle: AtomicBool::new(false),
-            stationary: AtomicBool::new(false),
-            max_age,
-            stationary_speed_tolerance_mps,
-            stationary_throttle_tolerance,
-            never_ready: false,
-        }
-    }
-
-    fn record_sample(&self, inputs: Option<&PlatformInputs>) {
-        let stationary = inputs.is_some_and(|inputs| {
-            inputs.vehicle.v.abs() <= self.stationary_speed_tolerance_mps
-                && inputs.driver.throttle.abs() <= self.stationary_throttle_tolerance
-        });
-        self.stationary.store(stationary, Ordering::Release);
-    }
-
-    fn mark_cycle(&self) {
-        let elapsed_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        self.last_cycle_ms.store(elapsed_ms, Ordering::Relaxed);
-        self.saw_cycle.store(true, Ordering::Release);
-    }
-
-    fn is_healthy(&self) -> bool {
-        if self.never_ready {
-            return false;
-        }
-        if !self.saw_cycle.load(Ordering::Acquire) || !self.stationary.load(Ordering::Acquire) {
-            return false;
-        }
-        let now_ms = u64::try_from(self.started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
-        let last_cycle_ms = self.last_cycle_ms.load(Ordering::Relaxed);
-        now_ms.saturating_sub(last_cycle_ms) <= self.max_age.as_millis() as u64
-    }
-}
-
-struct HealthServer {
-    stop: Arc<AtomicBool>,
-    thread: Option<thread::JoinHandle<()>>,
-    socket_path: PathBuf,
-    socket_identity: (u64, u64),
 }
 
 /// Applied cycles per telemetry datagram: 20 per second at the 10 ms ECU period.
@@ -441,7 +368,7 @@ fn handle_control_client_with_uid(
         );
     }
     if operation == CandidateRouteOperation::Promote {
-        if !health.is_healthy() {
+        if !health.is_cycling_while_stationary() {
             stream.write_all(HOLD_NOT_READY)?;
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -463,7 +390,7 @@ fn handle_control_client_with_uid(
                 "zero actuator output was not applied before candidate route check",
             ));
         }
-        if !health.is_healthy() {
+        if !health.is_cycling_while_stationary() {
             stream.write_all(HOLD_NOT_READY)?;
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
@@ -511,7 +438,7 @@ fn handle_hold_request(
     hold: &StickyOutputHold,
     health: &RuntimeHealth,
 ) -> io::Result<()> {
-    if !health.is_healthy() {
+    if !health.is_cycling_while_stationary() {
         stream.write_all(HOLD_NOT_READY)?;
         return Err(io::Error::new(
             io::ErrorKind::WouldBlock,
@@ -595,140 +522,6 @@ fn peer_uid(fd: std::os::fd::RawFd) -> io::Result<u32> {
     Ok(unsafe { credentials.assume_init() }.uid)
 }
 
-impl HealthServer {
-    fn bind(path: PathBuf, health: Arc<RuntimeHealth>) -> io::Result<Self> {
-        let listener = UnixListener::bind(&path)?;
-        let metadata = fs::symlink_metadata(&path)?;
-        if !metadata.file_type().is_socket() {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "health endpoint is not a socket",
-            ));
-        }
-        listener.set_nonblocking(true)?;
-        let stop = Arc::new(AtomicBool::new(false));
-        let worker_stop = Arc::clone(&stop);
-        let worker = thread::Builder::new()
-            .name("sdv-picarx-health".into())
-            .spawn(move || {
-                while !worker_stop.load(Ordering::Relaxed) {
-                    match listener.accept() {
-                        Ok((mut stream, _)) => {
-                            let status = if health.is_healthy() {
-                                b"READY\n".as_slice()
-                            } else {
-                                b"NOT_READY\n".as_slice()
-                            };
-                            let _ = stream.write_all(status);
-                        }
-                        Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
-                            thread::sleep(ECU_PERIOD);
-                        }
-                        Err(_) => break,
-                    }
-                }
-            })?;
-        Ok(Self {
-            stop,
-            thread: Some(worker),
-            socket_path: path,
-            socket_identity: (metadata.dev(), metadata.ino()),
-        })
-    }
-
-    fn shutdown(&mut self) {
-        self.stop.store(true, Ordering::Relaxed);
-        if let Some(worker) = self.thread.take() {
-            let _ = worker.join();
-        }
-        if let Ok(metadata) = fs::symlink_metadata(&self.socket_path) {
-            if metadata.file_type().is_socket()
-                && (metadata.dev(), metadata.ino()) == self.socket_identity
-            {
-                let _ = fs::remove_file(&self.socket_path);
-            }
-        }
-    }
-}
-
-impl Drop for HealthServer {
-    fn drop(&mut self) {
-        self.shutdown();
-    }
-}
-
-struct HealthReportingPlatform<P> {
-    platform: P,
-    health: Arc<RuntimeHealth>,
-    trial_mode: bool,
-    output_hold: StickyOutputHold,
-    greeting: Option<Greeting>,
-    led: Option<BlinkingLed>,
-}
-
-impl<P: VehiclePlatform> VehiclePlatform for HealthReportingPlatform<P> {
-    type Error = P::Error;
-
-    fn sample(&mut self) -> Result<PlatformInputs, Self::Error> {
-        match self.platform.sample() {
-            Ok(inputs) => {
-                self.health.record_sample(Some(&inputs));
-                Ok(inputs)
-            }
-            Err(error) => {
-                self.health.record_sample(None);
-                Err(error)
-            }
-        }
-    }
-
-    fn apply(&mut self, actuation: VehicleActuation) -> Result<(), Self::Error> {
-        let greeting_angle = self.greeting.as_mut().and_then(Greeting::next_angle);
-        if self.greeting.as_ref().is_some_and(Greeting::is_done) {
-            self.greeting = None;
-        }
-        if let Some(led) = &mut self.led {
-            led.tick();
-        }
-        self.output_hold.apply(
-            &mut self.platform,
-            demo_actuation(
-                actuation,
-                self.trial_mode,
-                greeting_angle,
-                self.health.is_stationary(),
-            ),
-        )?;
-        self.health.mark_cycle();
-        Ok(())
-    }
-
-    fn stop(&mut self) -> Result<(), Self::Error> {
-        self.platform.stop()
-    }
-}
-
-/// The demo greeting may move only the steering, only while E-stop is clear and the car is
-/// stationary, and it is the one exception to the trial-mode output suppression. Drive stays zero.
-fn demo_actuation(
-    actuation: VehicleActuation,
-    trial_mode: bool,
-    greeting_angle: Option<f32>,
-    stationary: bool,
-) -> VehicleActuation {
-    match greeting_angle {
-        Some(angle) if !actuation.safety.estop && stationary => VehicleActuation {
-            command: ActuatorCmd {
-                steer_angle_cmd: angle,
-                ..ActuatorCmd::default()
-            },
-            safety: actuation.safety,
-        },
-        _ if trial_mode => trial_safe_actuation(actuation),
-        _ => actuation,
-    }
-}
-
 fn load_core_config(path: &std::path::Path) -> Result<sdv_core::config::Config, String> {
     let text = fs::read_to_string(path)
         .map_err(|error| format!("cannot read core config {}: {error}", path.display()))?;
@@ -743,34 +536,6 @@ fn load_core_config(path: &std::path::Path) -> Result<sdv_core::config::Config, 
             reasons.join("; ")
         )
     })
-}
-
-/// Blinks a demo LED from the control cycle count. Failures are reported once and ignored.
-struct BlinkingLed {
-    led: sdv_picarx::linux_led::LinuxLed,
-    half_period_cycles: u64,
-    cycle: u64,
-    warned: bool,
-}
-
-impl BlinkingLed {
-    fn tick(&mut self) {
-        let on = (self.cycle / self.half_period_cycles).is_multiple_of(2);
-        self.cycle += 1;
-        if let Err(error) = self.led.set(on) {
-            if !self.warned {
-                eprintln!("sdv-picarx: demo LED write failed (ignored): {error}");
-                self.warned = true;
-            }
-        }
-    }
-}
-
-fn trial_safe_actuation(actuation: VehicleActuation) -> VehicleActuation {
-    VehicleActuation {
-        command: ActuatorCmd::default(),
-        safety: actuation.safety,
-    }
 }
 
 fn trial_mode_from_env() -> Result<bool, String> {
@@ -870,22 +635,18 @@ fn run() -> Result<(), String> {
     let mut actuators = Actuators::initialize(i2c, directions, motor_calibration)
         .map_err(|error| format!("cannot initialize Robot HAT actuators: {error:?}"))?;
 
-    let health = Arc::new(
-        RuntimeHealth::new(
-            Duration::from_millis(config.input_max_age_ms),
-            config.trial_stationary_speed_tolerance_mps,
-            config.trial_stationary_throttle_tolerance,
-        )
-        .with_never_ready(variant.health_never_ready()),
-    );
+    let health = Arc::new(RuntimeHealth::new(
+        Duration::from_millis(config.input_max_age_ms),
+        config.trial_stationary_speed_tolerance_mps,
+        config.trial_stationary_throttle_tolerance,
+        observation_for(&core_config),
+    ));
     let led = match (config.led_line, variant.blink_period_ms()) {
-        (Some(line), Some(period_ms)) => Some(BlinkingLed {
-            led: sdv_picarx::linux_led::LinuxLed::open(&config.gpio_chip, line)
+        (Some(line), Some(period_ms)) => Some(BlinkingLed::new(
+            LinuxLed::open(&config.gpio_chip, line)
                 .map_err(|error| format!("cannot open the demo LED line: {error:?}"))?,
-            half_period_cycles: (u64::from(period_ms) / 2 / 10).max(1),
-            cycle: 0,
-            warned: false,
-        }),
+            period_ms,
+        )),
         _ => None,
     };
     let greeting = (variant.swings() > 0).then(|| {
@@ -943,14 +704,18 @@ fn run() -> Result<(), String> {
         telemetry,
         TELEMETRY_EVERY_CYCLES,
     );
-    let mut reporting_platform = HealthReportingPlatform {
+    let mut reporting_platform = HealthReportingPlatform::new(
         platform,
         health,
         trial_mode,
-        output_hold: output_hold.clone(),
+        output_hold.clone(),
         greeting,
         led,
-    };
+    );
+    let mut runtime = VehicleRuntime::new(core_config);
+    if let Some(ecu) = variant.stopped_ecu() {
+        runtime.set_ecu_enabled(ecu, false);
+    }
     let result = match config.virtual_ecu_workers {
         Some(worker_config) => {
             let coordinator_result = match worker_config.mode {
@@ -979,11 +744,8 @@ fn run() -> Result<(), String> {
                     ));
                 }
             };
-            let mut executor = EcuProcessVehicleExecutor::new(
-                VehicleRuntime::new(core_config.clone()),
-                reporting_platform,
-                coordinator,
-            );
+            let mut executor =
+                EcuProcessVehicleExecutor::new(runtime, reporting_platform, coordinator);
             if candidate_promotion_enabled {
                 executor = executor.with_route_control(output_hold.clone(), route_request_receiver);
             }
@@ -993,8 +755,7 @@ fn run() -> Result<(), String> {
             .map_err(|error| format!("vehicle worker runtime stopped: {error:?}"))
         }
         None => {
-            let mut executor =
-                VehicleExecutor::new(VehicleRuntime::new(core_config), reporting_platform);
+            let mut executor = VehicleExecutor::new(runtime, reporting_platform);
             runtime_host::run(&mut executor, &mut SystemClock::default(), || {
                 shutdown.load(Ordering::Relaxed)
             })
@@ -1034,7 +795,9 @@ fn config_path_from_args(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sdv_core::rte::{Safety, SystemState};
+    use sdv_core::platform::PlatformInputs;
+    use sdv_core::rte::{ActuatorCmd, Safety, SystemState};
+    use sdv_core::runtime::VehicleActuation;
     use std::io::BufRead;
     use std::os::unix::net::UnixStream;
     use std::sync::atomic::{AtomicU64, Ordering};
@@ -1216,7 +979,12 @@ mod tests {
         let listener = UnixListener::bind(&path).unwrap();
         let fd = listener.as_raw_fd();
         std::mem::forget(listener);
-        let health = Arc::new(RuntimeHealth::new(Duration::from_secs(1), 0.02, 0.0));
+        let health = Arc::new(RuntimeHealth::new(
+            Duration::from_secs(1),
+            0.02,
+            0.0,
+            Duration::ZERO,
+        ));
         let mut server = HoldControlServer::from_inherited_fd(
             fd,
             StickyOutputHold::new(false),
@@ -1246,72 +1014,8 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
     }
 
-    #[test]
-    fn health_socket_requires_a_recent_successful_control_cycle() {
-        let path = std::env::temp_dir().join(format!(
-            "sdv-picarx-health-{}-{}.sock",
-            std::process::id(),
-            NEXT_SOCKET.fetch_add(1, Ordering::Relaxed)
-        ));
-        let health = Arc::new(RuntimeHealth::new(Duration::from_secs(1), 0.02, 0.0));
-        let mut server = HealthServer::bind(path.clone(), Arc::clone(&health)).unwrap();
-
-        let mut response = String::new();
-        let mut stream = std::io::BufReader::new(UnixStream::connect(&path).unwrap());
-        stream.read_line(&mut response).unwrap();
-        assert_eq!(response, "NOT_READY\n");
-
-        health.record_sample(Some(&PlatformInputs::default()));
-        health.mark_cycle();
-        response.clear();
-        let mut stream = std::io::BufReader::new(UnixStream::connect(&path).unwrap());
-        stream.read_line(&mut response).unwrap();
-        assert_eq!(response, "READY\n");
-
-        let moving = PlatformInputs {
-            vehicle: sdv_core::model::VehicleState {
-                v: 0.1,
-                ..Default::default()
-            },
-            ..Default::default()
-        };
-        health.record_sample(Some(&moving));
-        response.clear();
-        let mut stream = std::io::BufReader::new(UnixStream::connect(&path).unwrap());
-        stream.read_line(&mut response).unwrap();
-        assert_eq!(response, "NOT_READY\n");
-
-        health.record_sample(Some(&PlatformInputs::default()));
-
-        server.shutdown();
-        assert!(!path.exists());
-    }
-
-    #[test]
-    fn health_expires_when_control_cycles_stop() {
-        let health = RuntimeHealth::new(Duration::from_nanos(1), 0.02, 0.0);
-        health.record_sample(Some(&PlatformInputs::default()));
-        health.mark_cycle();
-        thread::sleep(Duration::from_millis(2));
-        assert!(!health.is_healthy());
-    }
-
-    #[test]
-    fn health_rejects_nonzero_throttle_even_when_estimated_speed_is_zero() {
-        let health = RuntimeHealth::new(Duration::from_secs(1), 0.02, 0.0);
-        health.record_sample(Some(&PlatformInputs {
-            driver: sdv_core::rte::DriverInput {
-                throttle: 0.1,
-                ..Default::default()
-            },
-            ..Default::default()
-        }));
-        health.mark_cycle();
-        assert!(!health.is_healthy());
-    }
-
     fn ready_runtime_health() -> RuntimeHealth {
-        let health = RuntimeHealth::new(Duration::from_secs(1), 0.02, 0.0);
+        let health = RuntimeHealth::new(Duration::from_secs(1), 0.02, 0.0, Duration::ZERO);
         health.record_sample(Some(&PlatformInputs::default()));
         health.mark_cycle();
         health
@@ -1321,7 +1025,12 @@ mod tests {
     fn root_hold_request_before_runtime_ready_returns_not_ready_without_latching() {
         let hold = StickyOutputHold::new(false);
         let server_hold = hold.clone();
-        let health = Arc::new(RuntimeHealth::new(Duration::from_secs(1), 0.02, 0.0));
+        let health = Arc::new(RuntimeHealth::new(
+            Duration::from_secs(1),
+            0.02,
+            0.0,
+            Duration::ZERO,
+        ));
         let thread_health = Arc::clone(&health);
         let (mut client, server) = UnixStream::pair().unwrap();
         let worker = thread::spawn(move || {
@@ -1572,7 +1281,12 @@ mod tests {
     fn rejected_route_reversion_still_leaves_a_confirmed_output_hold() {
         let hold = StickyOutputHold::new(false);
         let server_hold = hold.clone();
-        let health = Arc::new(RuntimeHealth::new(Duration::from_millis(10), 0.02, 0.02));
+        let health = Arc::new(RuntimeHealth::new(
+            Duration::from_millis(10),
+            0.02,
+            0.02,
+            Duration::ZERO,
+        ));
         let thread_health = Arc::clone(&health);
         let (route_sender, _route_receiver) = mpsc::sync_channel(1);
         let (mut client, server) = UnixStream::pair().unwrap();
@@ -1667,89 +1381,6 @@ mod tests {
             io::ErrorKind::InvalidData
         );
         assert!(hold.is_held());
-    }
-
-    #[test]
-    fn trial_actuation_suppresses_commands_and_preserves_safety_state() {
-        let actuation = VehicleActuation {
-            command: ActuatorCmd {
-                drive_accel_cmd: 1.0,
-                brake_decel_cmd: 0.5,
-                steer_angle_cmd: 0.25,
-            },
-            safety: sdv_core::rte::Safety {
-                estop: true,
-                ..Default::default()
-            },
-        };
-
-        let safe = trial_safe_actuation(actuation);
-
-        assert_eq!(safe.command, ActuatorCmd::default());
-        assert_eq!(safe.safety, actuation.safety);
-    }
-
-    #[test]
-    fn greeting_overrides_steering_even_in_trial_but_never_drive() {
-        let actuation = VehicleActuation {
-            command: ActuatorCmd {
-                drive_accel_cmd: 1.0,
-                brake_decel_cmd: 0.0,
-                steer_angle_cmd: -0.1,
-            },
-            safety: sdv_core::rte::Safety::default(),
-        };
-        let greeted = demo_actuation(actuation, true, Some(0.3), true);
-        assert_eq!(greeted.command.steer_angle_cmd, 0.3);
-        assert_eq!(greeted.command.drive_accel_cmd, 0.0);
-        assert_eq!(greeted.command.brake_decel_cmd, 0.0);
-        assert_eq!(
-            demo_actuation(actuation, true, None, true).command,
-            ActuatorCmd::default()
-        );
-        assert_eq!(
-            demo_actuation(actuation, false, None, true).command,
-            actuation.command
-        );
-    }
-
-    #[test]
-    fn greeting_is_suppressed_by_estop_or_motion() {
-        let estop = VehicleActuation {
-            command: ActuatorCmd::default(),
-            safety: sdv_core::rte::Safety {
-                estop: true,
-                ..Default::default()
-            },
-        };
-        assert_eq!(
-            demo_actuation(estop, true, Some(0.3), true).command,
-            ActuatorCmd::default()
-        );
-        let normal = VehicleActuation {
-            command: ActuatorCmd {
-                drive_accel_cmd: 0.5,
-                brake_decel_cmd: 0.0,
-                steer_angle_cmd: 0.1,
-            },
-            safety: sdv_core::rte::Safety::default(),
-        };
-        assert_eq!(
-            demo_actuation(normal, false, Some(0.3), false).command,
-            normal.command
-        );
-    }
-
-    #[test]
-    fn broken_variant_is_never_healthy() {
-        let health = RuntimeHealth::new(Duration::from_secs(1), 0.02, 0.0).with_never_ready(true);
-        health.record_sample(Some(&PlatformInputs::default()));
-        health.mark_cycle();
-        assert!(!health.is_healthy());
-        let normal = RuntimeHealth::new(Duration::from_secs(1), 0.02, 0.0);
-        normal.record_sample(Some(&PlatformInputs::default()));
-        normal.mark_cycle();
-        assert!(normal.is_healthy());
     }
 
     #[test]

@@ -4,6 +4,8 @@ pub mod demo;
 #[cfg(target_os = "linux")]
 pub mod ecu_process_coordinator;
 #[cfg(target_os = "linux")]
+pub mod health;
+#[cfg(target_os = "linux")]
 pub mod linux_gpio;
 #[cfg(target_os = "linux")]
 pub mod linux_i2c;
@@ -19,6 +21,8 @@ pub mod robothat;
 pub mod speed;
 #[cfg(target_os = "linux")]
 pub mod telemetry;
+#[cfg(target_os = "linux")]
+pub mod vehicle_host;
 #[cfg(target_os = "linux")]
 pub mod virtual_ecu_worker;
 

@@ -30,3 +30,33 @@ impl LinuxLed {
         self.request.set_value(self.offset, value).map(|_| ())
     }
 }
+
+/// Blinks a demo LED from the control cycle count. Failures are reported once and ignored.
+pub struct BlinkingLed {
+    led: LinuxLed,
+    half_period_cycles: u64,
+    cycle: u64,
+    warned: bool,
+}
+
+impl BlinkingLed {
+    pub fn new(led: LinuxLed, period_ms: u32) -> Self {
+        Self {
+            led,
+            half_period_cycles: (u64::from(period_ms) / 2 / 10).max(1),
+            cycle: 0,
+            warned: false,
+        }
+    }
+
+    pub fn tick(&mut self) {
+        let on = (self.cycle / self.half_period_cycles).is_multiple_of(2);
+        self.cycle += 1;
+        if let Err(error) = self.led.set(on) {
+            if !self.warned {
+                eprintln!("sdv-picarx: demo LED write failed (ignored): {error}");
+                self.warned = true;
+            }
+        }
+    }
+}

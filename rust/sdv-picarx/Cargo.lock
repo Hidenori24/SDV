@@ -222,8 +222,10 @@ dependencies = [
 name = "sdv-fota"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "sdv-sec",
  "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -233,6 +235,7 @@ dependencies = [
  "gpiocdev",
  "libc",
  "sdv-core",
+ "sdv-fota",
  "serde",
  "serde_json",
  "signal-hook",

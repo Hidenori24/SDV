@@ -35,7 +35,11 @@ fn check_health(socket: &Path) -> Result<(), String> {
     if response == "READY\n" {
         Ok(())
     } else {
-        Err("vehicle runtime has not completed a recent control cycle".into())
+        let reason = response.trim_end().trim_start_matches("NOT_READY");
+        Err(match reason.trim() {
+            "" => "the vehicle runtime is not ready".into(),
+            reason => format!("not ready: {reason}"),
+        })
     }
 }
 
@@ -50,7 +54,14 @@ mod tests {
 
     #[test]
     fn accepts_only_the_ready_health_response() {
-        for (response, expected) in [("READY\n", true), ("NOT_READY\n", false)] {
+        for (response, expected) in [
+            ("READY\n", Ok(())),
+            (
+                "NOT_READY\n",
+                Err("the vehicle runtime is not ready".to_owned()),
+            ),
+            ("NOT_READY E-stop\n", Err("not ready: E-stop".to_owned())),
+        ] {
             let path = std::env::temp_dir().join(format!(
                 "sdv-picarx-health-client-{}-{}.sock",
                 std::process::id(),
@@ -61,7 +72,7 @@ mod tests {
                 let (mut stream, _) = listener.accept().unwrap();
                 stream.write_all(response.as_bytes()).unwrap();
             });
-            assert_eq!(check_health(&path).is_ok(), expected);
+            assert_eq!(check_health(&path), expected);
             server.join().unwrap();
             let _ = std::fs::remove_file(path);
         }

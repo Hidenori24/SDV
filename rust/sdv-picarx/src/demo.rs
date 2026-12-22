@@ -3,6 +3,8 @@
 //! The variant is fixed when the image is built (`SDV_DEMO_VARIANT`), so a FOTA update that swaps
 //! the image also changes what people see. A build without the variable behaves exactly as before.
 
+use sdv_core::runtime::VirtualEcuId;
+
 /// What a build shows. Chosen with `SDV_DEMO_VARIANT` when the image is compiled.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Variant {
@@ -10,7 +12,8 @@ pub enum Variant {
     None,
     V1_0,
     V1_1,
-    /// Starts but never reports healthy, so a FOTA trial of it rolls back.
+    /// Really broken: its Steering ECU never runs, so the VCU watchdog degrades the vehicle, the
+    /// health check fails, and a FOTA trial of it rolls back.
     Broken,
 }
 
@@ -44,8 +47,9 @@ impl Variant {
         }
     }
 
-    pub fn health_never_ready(self) -> bool {
-        self == Variant::Broken
+    /// The virtual ECU that this build fails to run.
+    pub fn stopped_ecu(self) -> Option<VirtualEcuId> {
+        (self == Variant::Broken).then_some(VirtualEcuId::Steering)
     }
 }
 
@@ -106,8 +110,8 @@ mod tests {
         assert_eq!(Variant::None.swings(), 0);
         assert_eq!(Variant::V1_0.swings(), 1);
         assert_eq!(Variant::V1_1.swings(), 2);
-        assert!(Variant::Broken.health_never_ready());
-        assert!(!Variant::V1_1.health_never_ready());
+        assert_eq!(Variant::Broken.stopped_ecu(), Some(VirtualEcuId::Steering));
+        assert_eq!(Variant::V1_1.stopped_ecu(), None);
     }
 
     fn collect(mut greeting: Greeting) -> Vec<f32> {
