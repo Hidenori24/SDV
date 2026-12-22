@@ -19,6 +19,8 @@ pub struct LogicalImage {
     pub sends_alive: bool,
     /// Largest magnitude of the ECU's command (steering [rad], engine and brake [m/s^2]).
     pub output_limit: Option<f32>,
+    /// Commands up to this magnitude have no effect; larger ones count from its edge.
+    pub dead_zone: f32,
 }
 
 impl Default for LogicalImage {
@@ -29,6 +31,7 @@ impl Default for LogicalImage {
             boot_ms: super::ecu::REBOOT_MS,
             sends_alive: true,
             output_limit: None,
+            dead_zone: 0.0,
         }
     }
 }
@@ -37,18 +40,20 @@ impl LogicalImage {
     /// The image in a payload, or `None` when it is not one (such an ECU does not boot).
     pub fn from_payload(payload: &[u8]) -> Option<Self> {
         let image: Self = serde_json::from_slice(payload).ok()?;
-        let limit_ok = image.output_limit.is_none_or(|l| l.is_finite() && l >= 0.0);
-        (image.boot_ms <= MAX_BOOT_MS && limit_ok).then_some(image)
+        let size_ok = |x: f32| x.is_finite() && x >= 0.0;
+        let ok = image.output_limit.is_none_or(size_ok) && size_ok(image.dead_zone);
+        (image.boot_ms <= MAX_BOOT_MS && ok).then_some(image)
     }
 
     pub fn to_payload(&self) -> Vec<u8> {
         serde_json::to_vec(self).expect("an image is always serializable")
     }
 
-    pub fn limit(&self, command: f32) -> f32 {
-        match self.output_limit {
-            Some(limit) => command.clamp(-limit, limit),
-            None => command,
-        }
+    /// What this software makes of the command of the built-in SWC. It never gets larger, so the
+    /// limits that the SWC keeps hold for every image.
+    pub fn shape(&self, command: f32) -> f32 {
+        let size = (command.abs() - self.dead_zone).max(0.0);
+        size.min(self.output_limit.unwrap_or(f32::INFINITY))
+            .copysign(command)
     }
 }

@@ -95,17 +95,55 @@ test("config trial: a watchdog that is too strict is rolled back by itself after
     assert.equal(await page.inputValue("#f_tuning_safety_heartbeat_timeout_ms"), "1000", "the factory defaults run again");
   }));
 
-test("FOTA demo: drive, update while parked, drive the same course again", () =>
+// The page shows what sdv_core.wasm decides (the same packages as tests/integration), so only the path
+// through the page is tested here.
+/** Press the update button and wait until the log has gone on and ends with `event`. */
+async function update(page, event) {
+  const before = await page.locator("#eventLog li").count();
+  await page.click("#runUpdate");
+  await logEndsWith(page, event, before);
+}
+const logEndsWith = (page, event, before = 0) => page.waitForFunction(([e, n]) => {
+  const log = document.getElementById("eventLog").children;
+  return log.length > n && log[log.length - 1].dataset.event === e;
+}, [event, before], { timeout: 30_000 });
+const choose = (page, name) => page.check(`input[name="package"][value="${name}"]`);
+
+test("FOTA demo: refused while driving, updated while parked, and the same course is driven differently", () =>
   withPage("fota-demo.html", async ({ page }) => {
-    await page.click("#driveBefore");
-    await page.waitForSelector("#runUpdate:not([disabled])", { timeout: 60_000 });
-    assert.match(await text(page, "#driveState"), /停車中/);
-    await page.click("#runUpdate");
-    await page.waitForSelector("#driveAfter:not([disabled])", { timeout: 60_000 });
-    assert.match(await text(page, "#status"), /更新成功/);
-    assert.match(await text(page, "#activeSummary"), /active slot: B/);
-    await page.click("#driveAfter");
-    await page.waitForFunction(() => /最大軌跡差/.test(document.getElementById("routeDelta").textContent), null, { timeout: 60_000 });
+    await page.waitForSelector("#drive:not([disabled])");
+    await page.selectOption("#speed", "8");
+    await page.click("#drive");
+    await page.waitForFunction(() => parseFloat(document.getElementById("driveSpeed").textContent) > 1);
+    await update(page, "refused");
+    assert.match(await text(page, "#status"), /NOT_STOPPED/);
+    await page.waitForSelector("#drive:not([disabled])", { timeout: 30_000 });
+
+    await choose(page, "steering_1_1_0");
+    assert.match(await text(page, "#check"), /1\.1\.0/);
+    await update(page, "committed");
+    assert.match(await text(page, "#activeSummary"), /Slot B.*1\.1\.0/);
+    await page.click("#drive");
+    await page.waitForFunction(() => /[1-9]\d*\.\d+ m|0\.[1-9]\d* m/.test(document.getElementById("routeDelta").textContent), null, { timeout: 30_000 });
+  }));
+
+test("FOTA demo: a tampered package, software that does not start and an E-Stop all leave the old software", () =>
+  withPage("fota-demo.html", async ({ page }) => {
+    await page.waitForSelector("#runUpdate:not([disabled])");
+    await page.selectOption("#speed", "8");
+    for (const [name, event, code] of [["bad_hash", "rejected", /HASH_MISMATCH/], ["bad_signature", "rejected", /SIGNATURE_INVALID/], ["no_boot", "rolled_back", /BOOT_FAILED/]]) {
+      await choose(page, name);
+      await update(page, event);
+      assert.match(await text(page, "#status"), code);
+      assert.match(await text(page, "#activeSummary"), /Slot A.*1\.0\.0/);
+    }
+    await page.selectOption("#speed", "1"); // time to press the button
+    await choose(page, "steering_1_1_0");
+    await update(page, "trial_started");
+    await page.click("#estop");
+    await logEndsWith(page, "rolled_back");
+    assert.match(await text(page, "#driveState"), /E-STOP/);
+    assert.match(await text(page, "#activeSummary"), /Slot A.*1\.0\.0/);
   }));
 
 test("twin panel: connects to sdv-twin (Pi side), shows its live state, and disconnects", async () => {

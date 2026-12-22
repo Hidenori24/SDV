@@ -263,9 +263,12 @@ sequenceDiagram
 - 更新チャネルは制御バスと別の遅延・欠損・断を持つ（`Sim::set_update_channel_*`、シナリオの `update_channel_down` / `update_channel_up`）。切れても、戻れば最後の ack の続きから送る
 - 更新しないときは何も送らないので、ログは C++ の基準ログと一致したまま
 - イメージは「新しいソフトがどう振る舞うか」を書いた小さな JSON（論理イメージ）。署名・転送・A/B 面・試験適用は `sdv-fota` の本物の処理を通る
+- 画面は [`web/fota-demo.html`](../../web/fota-demo.html)。判断はせず、C ABI（`sdv_update_*`）に操作を渡して結果を表示する。使うパッケージ（`web/sim-packages/`）は結合テストと同じファイル
 - `Sim::reset` は工場出荷時のソフトの車に戻す
 
 **Classic の実車へ差し替えるところ**: `vcu.rs` の `CampaignTransport` の実装と `channel.rs` が、診断クライアント（UDS over CAN FD / DoIP）に当たる。ECU 側の `ecu.rs` は DCM とブートローダー、`store.rs` は MemIf / Fls / NvM に当たる。方針（`CampaignManager`）と検証（`FotaInstaller`）はそのまま使う。
+
+![FOTA デモの画面。更新の前後で、同じ操作でも軌跡と舵角が変わる](img/fota-demo.png)
 
 ### 更新イベントログ
 

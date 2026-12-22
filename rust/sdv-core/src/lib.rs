@@ -599,3 +599,85 @@ pub extern "C" fn sdv_update_log_jsonl() {
     let log = with_sim(|s| s.update_log().to_jsonl());
     set_buf(log.into_bytes());
 }
+
+/// ECU numbers of the update functions: 0 engine, 1 brake, 2 steering.
+fn update_node(ecu: i32) -> Option<Node> {
+    match ecu {
+        0 => Some(Node::Engine),
+        1 => Some(Node::Brake),
+        2 => Some(Node::Steering),
+        _ => None,
+    }
+}
+
+fn set_json(value: &impl serde::Serialize) {
+    set_buf(serde_json::to_vec(value).expect("plain data is always serializable"));
+}
+
+/// Update an ECU (0 engine, 1 brake, 2 steering) with a package from `sdv_update_add_package`.
+/// 0 started, 1 refused (the code, e.g. `NOT_STOPPED`, is in the buffer), 2 no such ECU or name not UTF-8.
+/// How it goes on is in `sdv_update_status_json` and `sdv_update_log_jsonl`.
+#[no_mangle]
+pub extern "C" fn sdv_update_start(ecu: i32, name_ptr: *const u8, name_len: i32) -> i32 {
+    let ecu = match update_node(ecu) {
+        Some(Node::Engine) => sdv_fota::Ecu::Engine,
+        Some(Node::Brake) => sdv_fota::Ecu::Brake,
+        Some(Node::Steering) => sdv_fota::Ecu::Steering,
+        _ => return 2,
+    };
+    let Ok(name) = std::str::from_utf8(host_bytes(name_ptr, name_len)) else {
+        return 2;
+    };
+    match with_sim(|s| s.start_named_update(ecu, name)) {
+        Ok(()) => 0,
+        Err(refusal) => {
+            set_buf(refusal.code().into());
+            1
+        }
+    }
+}
+
+/// Let the ECU's checks (signature, hash, compatibility, version) judge a loaded package without sending
+/// or keeping it: `{error, version, image}` in the buffer, `error` empty when the ECU would take it.
+/// 0 ok, 1 no package of this name, 2 no such ECU or name not UTF-8.
+#[no_mangle]
+pub extern "C" fn sdv_update_check(ecu: i32, name_ptr: *const u8, name_len: i32) -> i32 {
+    let (Some(node), Ok(name)) = (
+        update_node(ecu),
+        std::str::from_utf8(host_bytes(name_ptr, name_len)),
+    ) else {
+        return 2;
+    };
+    match with_sim(|s| s.check_update_package(node, name)) {
+        Some(check) => {
+            set_json(&check);
+            0
+        }
+        None => 1,
+    }
+}
+
+/// Give up the update under way; the ECU keeps or returns to its previous software.
+#[no_mangle]
+pub extern "C" fn sdv_update_cancel() {
+    with_sim(|s| s.cancel_update());
+}
+
+/// Put the state of the updates into the buffer: `{in_progress, blocks: [acknowledged, all] | null, ecus:
+/// [engine, brake, steering]}`, an ECU being `{ecu, state, error, active_slot, active_version, trial_version}`.
+#[no_mangle]
+pub extern "C" fn sdv_update_status_json() {
+    let view = with_sim(|s| s.update_view());
+    set_json(&view);
+}
+
+/// Faults of the update channel, which is separate from the vehicle bus; same parameters as `sdv_set_bus`.
+/// A reset clears them.
+#[no_mangle]
+pub extern "C" fn sdv_set_update_channel(delay_ticks: i32, loss_permille: i32, down: i32) {
+    with_sim(|s| {
+        s.set_update_channel_delay_ticks(delay_ticks.max(0) as u64);
+        s.set_update_channel_loss_permille(loss_permille.max(0) as u32);
+        s.set_update_channel_down(down != 0);
+    });
+}

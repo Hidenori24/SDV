@@ -74,5 +74,7 @@ impl PackageSpec {
 
 /// An image that boots, stays alive and limits the steering angle to 0.1 rad.
 pub const GOOD_IMAGE: &str = r#"{"output_limit":0.1}"#;
+/// An image that ignores small steering angles, up to 0.05 rad.
+pub const DEAD_ZONE_IMAGE: &str = r#"{"dead_zone":0.05}"#;
 pub const NO_BOOT_IMAGE: &str = r#"{"boots":false}"#;
 pub const NO_ALIVE_IMAGE: &str = r#"{"sends_alive":false}"#;

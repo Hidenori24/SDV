@@ -7,7 +7,7 @@ use crate::config::Config;
 use crate::failsafe::{self, FailsafeParams, FailsafeStatus};
 use crate::fota::auth::AuthenticatedCtrl;
 use crate::fota::channel::{ChannelMessage, UpdateChannel};
-use crate::fota::ecu::{EcuUpdater, UpdateStatus};
+use crate::fota::ecu::{EcuUpdater, EcuView, PackageCheck, UpdateStatus};
 use crate::fota::image::LogicalImage;
 use crate::fota::log::{ecu_name, Entry, UpdateLog};
 use crate::fota::vcu::{UpdateManager, UpdateOrder, UpdateRefusal};
@@ -16,9 +16,9 @@ use crate::rte::Rte;
 use crate::safety::SwcStatus;
 use crate::scenario::{Action, Event, Scenario, Target};
 use crate::swc::*;
-use std::collections::BTreeMap;
-
 use sdv_fota::{CampaignState, Ecu as UpdateTarget, VehicleConditions, VehicleSafety};
+use serde::Serialize;
+use std::collections::BTreeMap;
 
 pub use crate::rte::{ActuatorCmd, DriverInput, Safety, SystemState};
 
@@ -97,6 +97,15 @@ struct Vcu {
     safety_swc: SafetySwc,
     updates: UpdateManager,
     stalled: bool,
+}
+
+/// See [`Sim::update_view`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct UpdateView {
+    pub in_progress: bool,
+    /// Blocks that the ECU has acknowledged, and blocks of the package; none without an update.
+    pub blocks: Option<(u32, u32)>,
+    pub ecus: [EcuView; 3],
 }
 
 /// The resident updater of an ECU and what it last reported.
@@ -387,11 +396,38 @@ impl Sim {
             // not possible in a validated scenario
             Some(Target::Vehicledynamics) | None => return,
         };
-        let package = ev.package.and_then(|name| self.packages.get(&name));
-        match package.cloned() {
-            // A refusal is in the log.
-            Some(package) => drop(self.start_update(vec![UpdateOrder { ecu, package }])),
-            None => self.log_request(ecu, Some(UpdateRefusal::UnknownPackage)),
+        // A refusal is in the log.
+        let _ = self.start_named_update(ecu, &ev.package.unwrap_or_default());
+    }
+
+    /// Update an ECU with a package from `add_update_package`.
+    pub fn start_named_update(
+        &mut self,
+        ecu: UpdateTarget,
+        name: &str,
+    ) -> Result<(), UpdateRefusal> {
+        match self.packages.get(name).cloned() {
+            Some(package) => self.start_update(vec![UpdateOrder { ecu, package }]),
+            None => {
+                self.log_request(ecu, Some(UpdateRefusal::UnknownPackage));
+                Err(UpdateRefusal::UnknownPackage)
+            }
+        }
+    }
+
+    /// What the ECU would say about a loaded package now, without sending it. `None`: not loaded, or
+    /// not an ECU that can be updated.
+    pub fn check_update_package(&self, node: Node, name: &str) -> Option<PackageCheck> {
+        let package = self.packages.get(name)?;
+        Some(self.updaters[ecu_index(node)?].ecu.check(package))
+    }
+
+    /// State of the updates for a display: the transfer under way and every ECU.
+    pub fn update_view(&self) -> UpdateView {
+        UpdateView {
+            in_progress: self.update_in_progress(),
+            blocks: self.vcu.updates.blocks(),
+            ecus: self.updaters.each_ref().map(|u| u.ecu.view()),
         }
     }
 
@@ -627,7 +663,7 @@ impl Sim {
             failsafe::apply(&mut self.engine.rte, &self.failsafe);
             self.engine.swc.main_10ms(&mut self.engine.rte);
             let cmd = &mut self.engine.rte.cmd.drive_accel_cmd;
-            *cmd = image.limit(*cmd);
+            *cmd = image.shape(*cmd);
             self.engine.alive += 1;
             self.bus
                 .send(i, Frame::CmdDrive(self.engine.rte.cmd.drive_accel_cmd));
@@ -646,7 +682,7 @@ impl Sim {
             failsafe::apply(&mut self.brake.rte, &self.failsafe);
             self.brake.swc.main_10ms(&mut self.brake.rte);
             let cmd = &mut self.brake.rte.cmd.brake_decel_cmd;
-            *cmd = image.limit(*cmd);
+            *cmd = image.shape(*cmd);
             self.brake.alive += 1;
             self.bus
                 .send(i, Frame::CmdBrake(self.brake.rte.cmd.brake_decel_cmd));
@@ -665,7 +701,7 @@ impl Sim {
             failsafe::apply(&mut self.steering.rte, &self.failsafe);
             self.steering.swc.main_10ms(&mut self.steering.rte, dt);
             let cmd = &mut self.steering.rte.cmd.steer_angle_cmd;
-            *cmd = image.limit(*cmd);
+            *cmd = image.shape(*cmd);
             self.steering.alive += 1;
             self.bus
                 .send(i, Frame::CmdSteer(self.steering.rte.cmd.steer_angle_cmd));

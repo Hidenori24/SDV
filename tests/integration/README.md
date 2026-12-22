@@ -26,7 +26,7 @@
 - `config`（省略可）: NVM に保存してから起動する部分 Config。既定は既定値
 - `trial_ms`（省略可）: 起動した Config をこの時間だけ**試験適用**にする（異常なら自動で元に戻る）。戻ると再起動するので、**時刻の列は 0 からやり直し**になる（そのあとの `at` は、やり直し後の時刻で指定する）
 - `expect_update_log`（省略可）: ソフト更新のイベントログ（`{t, ecu, event, from_version, to_version, detail}`）が、この順で、これだけ出ること。書いた項目だけを比べる
-- `update` イベントの `package` は、`packages/<名前>.sdvf`（署名済みの更新パッケージ）を指す。作り方は `rust/sdv-core/tests/fota_packages.rs`
+- `update` イベントの `package` は、`web/sim-packages/<名前>.sdvf`（署名済みの更新パッケージ。FOTA デモの画面も同じものを使う）を指す。作り方は `rust/sdv-core/tests/fota_packages.rs`
 - `seconds`: 何秒ぶん動かすか（10 ms ごとに 1 行）
 
 ### 期待値（`expect`）

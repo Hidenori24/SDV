@@ -3,123 +3,106 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="description" content="仮想Steering ECUの制御ロジック変更を通じて、A/B FOTAの試験起動とrollbackを体験するブラウザデモ。">
+<meta name="description" content="シミュレータのステアリング ECU を、署名済みパッケージで更新するデモ。検証・試験起動・自動ロールバックは、シミュレータ本体（WebAssembly）が実行する。">
 <title>FOTA Demo | SDV</title>
 <style>
 :root{color-scheme:light dark;--bg:#f4f5f7;--panel:#fff;--ink:#1d2330;--sub:#626b7b;--line:#dfe3ea;--accent:#2563eb;--accent-soft:#eaf0ff;--ok:#15803d;--ok-soft:#e8f7ed;--warn:#b45309;--warn-soft:#fff4df;--bad:#b91c1c;--bad-soft:#fff0ef;--track:#e8ebf1}
-@media(prefers-color-scheme:dark){:root{--bg:#0f131a;--panel:#171c26;--ink:#e6e9f0;--sub:#a4adbf;--line:#303847;--accent:#85aaff;--accent-soft:#1e2b45;--ok:#5ed28a;--ok-soft:#173323;--warn:#ffc45e;--warn-soft:#382d18;--bad:#ff8585;--bad-soft:#3d2225;--track:#303847}}
-*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,-apple-system,"Segoe UI","Hiragino Sans",sans-serif}a{color:var(--accent)}header,main,footer{max-width:1080px;margin:auto;padding:16px}header{display:flex;align-items:center;gap:16px}header h1{font-size:19px;margin:0}header nav{margin-left:auto;display:flex;gap:16px;font-size:14px}main{padding-top:0}.hero{padding:24px;background:linear-gradient(120deg,var(--panel),var(--accent-soft));border:1px solid var(--line);border-radius:14px;margin:4px 0 14px}.eyebrow,.tag{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--sub);font-size:12px}.hero h2{font-size:clamp(22px,4vw,32px);line-height:1.25;margin:12px 0 8px}.hero p{max-width:760px;color:var(--sub);margin:0}.layout{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(320px,.95fr);gap:14px}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:14px}.card h2{font-size:17px;margin:0 0 6px}.sub{color:var(--sub);font-size:13px;margin:4px 0 14px}.variants{display:grid;grid-template-columns:1fr 1fr;gap:10px}.variant{display:block;border:1px solid var(--line);border-radius:10px;padding:12px;cursor:pointer}.variant:has(input:checked){border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 22%,transparent)}.variant input{accent-color:var(--accent)}.variant strong{display:block;margin:3px 0}.variant span{display:block;color:var(--sub);font-size:13px}.metricrow{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:14px 0}.metric{background:var(--bg);border:1px solid var(--line);border-radius:9px;padding:9px 11px}.metric span{display:block;color:var(--sub);font-size:12px}.metric strong{font-size:19px;font-variant-numeric:tabular-nums}.sliderrow{display:grid;grid-template-columns:105px 1fr 65px;gap:10px;align-items:center;margin:10px 0}.sliderrow label{color:var(--sub)}input[type=range]{width:100%;accent-color:var(--accent)}output{text-align:right;font-variant-numeric:tabular-nums}.chartwrap{border:1px solid var(--line);border-radius:9px;background:var(--bg);padding:8px}.chartwrap svg{display:block;width:100%;height:auto}.legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--sub);font-size:12px;margin:6px 4px 0}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;background:var(--sub)}.dot.new{background:var(--accent)}.slots{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.slot{border:1px solid var(--line);border-radius:10px;padding:12px;min-height:120px;position:relative}.slot.active{border-color:var(--ok);background:var(--ok-soft)}.slot.trial{border-color:var(--warn);background:var(--warn-soft)}.slot.failed{border-color:var(--bad);background:var(--bad-soft)}.slotname{font-weight:750;font-size:16px}.slotstate{float:right;font-size:12px;border:1px solid currentColor;border-radius:999px;padding:1px 8px;color:var(--sub)}.slot.active .slotstate{color:var(--ok)}.slot.trial .slotstate{color:var(--warn)}.slot.failed .slotstate{color:var(--bad)}.slot p{margin:8px 0 0;font-size:13px;color:var(--sub)}.flow{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:14px 0}.flowstep{border:1px solid var(--line);border-radius:8px;padding:8px 5px;text-align:center;color:var(--sub);font-size:11px;line-height:1.35}.flowstep b{display:block;font-size:14px;margin-bottom:4px}.flowstep.done{color:var(--ok);border-color:var(--ok);background:var(--ok-soft)}.flowstep.current{color:var(--accent);border-color:var(--accent);background:var(--accent-soft);font-weight:700}.flowstep.failed{color:var(--bad);border-color:var(--bad);background:var(--bad-soft);font-weight:700}.progress{height:9px;background:var(--track);border-radius:9px;overflow:hidden}.progress i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s}.status{min-height:52px;padding:10px 12px;border-radius:9px;margin:10px 0;background:var(--bg);border:1px solid var(--line)}.status.ok{background:var(--ok-soft);color:var(--ok);border-color:var(--ok)}.status.fail{background:var(--bad-soft);color:var(--bad);border-color:var(--bad)}.log{max-height:150px;overflow:auto;padding-left:24px;margin:8px 0 0;color:var(--sub);font-size:12px}.log li{padding:2px 0}.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 14px;cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:focus-visible,input:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 60%,transparent);outline-offset:2px}button.primary{color:#fff;background:var(--accent);border-color:var(--accent);font-weight:700}button:disabled{opacity:.55;cursor:not-allowed}.inject{display:flex;gap:9px;align-items:flex-start;border:1px dashed var(--line);border-radius:9px;padding:10px;margin-top:12px;font-size:13px}.inject input{margin-top:5px;accent-color:var(--warn)}.note{background:var(--warn-soft);border-radius:9px;padding:12px 14px;font-size:13px;margin:14px 0 0}.explain{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.explain div{border:1px solid var(--line);border-radius:9px;padding:11px}.explain strong{display:block;margin-bottom:4px}.explain span{font-size:13px;color:var(--sub)}footer{color:var(--sub);font-size:12px;padding-top:0}
-.vehicle-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.vehicle-head h2{margin:0}.vehicle-canvas{display:block;width:100%;height:300px;background:var(--bg);border:1px solid var(--line);border-radius:10px}.drive-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}.drive-state{font-weight:700;color:var(--ok);font-variant-numeric:tabular-nums}.drive-state.moving{color:var(--accent)}.route-delta{margin-left:auto;color:var(--sub);font-size:13px;font-variant-numeric:tabular-nums}.drive-hint{color:var(--sub);font-size:13px;margin:10px 0 0}
+@media(prefers-color-scheme:dark){:root{--bg:#0f131a;--panel:#171c26;--ink:#e6e9f0;--sub:#a4adbf;--line:#303847;--accent:#85aaff;--accent-soft:#1e2b45;--ok:#5ed28a;--ok-soft:#173323;--warn:#ffc45e;--warn-soft:#382d18;--bad:#ff8585;--bad-soft:#3d2225;--track:#303847}button.primary{color:#0f131a!important}}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:15px/1.6 system-ui,-apple-system,"Segoe UI","Hiragino Sans",sans-serif}a{color:var(--accent)}header,main,footer{max-width:1080px;margin:auto;padding:16px}header{display:flex;align-items:center;gap:16px}header h1{font-size:19px;margin:0}header nav{margin-left:auto;display:flex;gap:16px;font-size:14px}main{padding-top:0}.hero{padding:24px;background:linear-gradient(120deg,var(--panel),var(--accent-soft));border:1px solid var(--line);border-radius:14px;margin:4px 0 14px}.eyebrow,.tag{display:inline-flex;align-items:center;border:1px solid var(--line);border-radius:999px;padding:3px 10px;color:var(--sub);font-size:12px}.hero h2{font-size:clamp(22px,4vw,32px);line-height:1.25;margin:12px 0 8px}.hero p{max-width:760px;color:var(--sub);margin:0}.layout{display:grid;grid-template-columns:minmax(0,1.05fr) minmax(320px,.95fr);gap:14px}.card{background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:18px;margin-bottom:14px}.card h2{font-size:17px;margin:0 0 6px}.sub{color:var(--sub);font-size:13px;margin:4px 0 14px}.variants{display:grid;grid-template-columns:1fr 1fr;gap:10px}.variants+h3{margin-top:16px}h3{font-size:14px;margin:0 0 8px}.variant{display:block;border:1px solid var(--line);border-radius:10px;padding:12px;cursor:pointer}.variant:has(input:checked){border-color:var(--accent);box-shadow:0 0 0 2px color-mix(in srgb,var(--accent) 22%,transparent)}.variant input{accent-color:var(--accent)}.variant strong{display:block;margin:3px 0}.variant span{display:block;color:var(--sub);font-size:13px}.chartwrap{border:1px solid var(--line);border-radius:9px;background:var(--bg);padding:8px}.chartwrap svg{display:block;width:100%;height:auto}#steerChart{max-height:240px}.legend{display:flex;gap:16px;flex-wrap:wrap;color:var(--sub);font-size:12px;margin:6px 4px 0}.dot{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:5px;background:var(--sub)}.dot.new{background:var(--accent)}.slots{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin-top:14px}.slot{border:1px solid var(--line);border-radius:10px;padding:12px;min-height:120px;position:relative}.slot.active{border-color:var(--ok);background:var(--ok-soft)}.slot.trial{border-color:var(--warn);background:var(--warn-soft)}.slot.failed{border-color:var(--bad);background:var(--bad-soft)}.slotname{font-weight:750;font-size:16px}.slotstate{float:right;font-size:12px;border:1px solid currentColor;border-radius:999px;padding:1px 8px;color:var(--sub)}.slot.active .slotstate{color:var(--ok)}.slot.trial .slotstate{color:var(--warn)}.slot.failed .slotstate{color:var(--bad)}.slot p{margin:8px 0 0;font-size:13px;color:var(--sub)}.flow{display:grid;grid-template-columns:repeat(6,1fr);gap:6px;margin:14px 0}.flowstep{border:1px solid var(--line);border-radius:8px;padding:8px 5px;text-align:center;color:var(--sub);font-size:11px;line-height:1.35}.flowstep b{display:block;font-size:14px;margin-bottom:4px}.flowstep.done{color:var(--ok);border-color:var(--ok);background:var(--ok-soft)}.flowstep.current{color:var(--accent);border-color:var(--accent);background:var(--accent-soft);font-weight:700}.flowstep.failed{color:var(--bad);border-color:var(--bad);background:var(--bad-soft);font-weight:700}.progress{height:9px;background:var(--track);border-radius:9px;overflow:hidden}.progress i{display:block;height:100%;width:0;background:var(--accent);transition:width .25s}.status{min-height:52px;padding:10px 12px;border-radius:9px;margin:10px 0;background:var(--bg);border:1px solid var(--line)}.status.ok{background:var(--ok-soft);color:var(--ok);border-color:var(--ok)}.status.fail{background:var(--bad-soft);color:var(--bad);border-color:var(--bad)}.log{max-height:150px;overflow:auto;padding-left:24px;margin:8px 0 0;color:var(--sub);font-size:12px}.log li{padding:2px 0}.actions{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:14px}button{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:9px 14px;cursor:pointer}button:hover:not(:disabled){border-color:var(--accent)}button:focus-visible,input:focus-visible{outline:3px solid color-mix(in srgb,var(--accent) 60%,transparent);outline-offset:2px}button.primary{color:#fff;background:var(--accent);border-color:var(--accent);font-weight:700}button:disabled{opacity:.55;cursor:not-allowed}.inject{display:flex;gap:9px;align-items:flex-start;border:1px dashed var(--line);border-radius:9px;padding:10px;margin-top:12px;font-size:13px}.inject input{margin-top:5px;accent-color:var(--warn)}.note{background:var(--warn-soft);border-radius:9px;padding:12px 14px;font-size:13px;margin:14px 0 0}.explain{display:grid;grid-template-columns:repeat(3,1fr);gap:10px}.explain div{border:1px solid var(--line);border-radius:9px;padding:11px}.explain strong{display:block;margin-bottom:4px}.explain span{font-size:13px;color:var(--sub)}footer{color:var(--sub);font-size:12px;padding-top:0}
+.vehicle-head{display:flex;align-items:center;justify-content:space-between;gap:10px}.vehicle-head h2{margin:0}.vehicle-canvas{display:block;width:100%;height:300px;background:var(--bg);border:1px solid var(--line);border-radius:10px}.drive-toolbar{display:flex;align-items:center;gap:10px;flex-wrap:wrap;margin-top:12px}.drive-state{font-weight:700;color:var(--ok);font-variant-numeric:tabular-nums}.drive-state.moving{color:var(--accent)}.drive-state.bad{color:var(--bad)}.toolbar-end{margin-left:auto}.estop{color:#fff;background:#b91c1c;border-color:#b91c1c;font-weight:700}.estop[aria-pressed=true]{outline:3px solid var(--warn);outline-offset:2px}select{font:inherit;color:var(--ink);background:var(--panel);border:1px solid var(--line);border-radius:8px;padding:7px 8px}.check{border:1px solid var(--line);border-radius:9px;background:var(--bg);padding:9px 12px;margin:12px 0 0;font-size:13px}.route-delta{color:var(--sub);font-size:13px;font-variant-numeric:tabular-nums}.drive-hint{color:var(--sub);font-size:13px;margin:10px 0 0}
 @media(max-width:780px){header{align-items:flex-start;flex-direction:column;gap:4px}header nav{margin-left:0}.layout{grid-template-columns:1fr}.flow{grid-template-columns:repeat(3,1fr)}}
-@media(max-width:480px){header,main,footer{padding-left:12px;padding-right:12px}.vehicle-head{align-items:flex-start;flex-direction:column}.vehicle-canvas{height:220px}.route-delta{margin-left:0}.hero,.card{padding:14px}.variants,.explain{grid-template-columns:1fr}.sliderrow{grid-template-columns:90px 1fr 55px}.metricrow{gap:5px}.metric{padding:7px}.metric strong{font-size:16px}.slots{gap:7px}.slot{padding:9px;min-height:128px}}
+@media(max-width:480px){header,main,footer{padding-left:12px;padding-right:12px}.vehicle-head{align-items:flex-start;flex-direction:column}.vehicle-canvas{height:220px}.toolbar-end{margin-left:0}.hero,.card{padding:14px}.variants,.explain{grid-template-columns:1fr}.slots{gap:7px}.slot{padding:9px;min-height:128px}}
 @media(prefers-reduced-motion:reduce){*,*::before,*::after{scroll-behavior:auto!important;transition:none!important}}
 </style>
 </head>
 <body>
 <header>
-  <h1>FOTA Lab — 仮想Steering ECU</h1>
-  <nav aria-label="ページ"><a href="index.html">SDVシミュレータ</a><a href="fota.html">Pi 5実装・手順</a></nav>
+  <h1>FOTA デモ — ステアリング ECU の更新</h1>
+  <nav aria-label="ページ"><a href="index.html">シミュレータ</a><a href="fota.html">Pi 5 の実装・手順</a></nav>
 </header>
 <main>
   <section class="hero">
-    <span class="eyebrow">ブラウザだけで動くデモ</span>
-    <h2>停車中にFOTA。再走行で「変わり方」を見る</h2>
-    <p>同じコースを走ってから完全停止し、その間にステアリングECUの応答を変更します。commit後は同じ操舵入力で再走行し、ピーキーさと軌跡の違いを比べられます。health check失敗ならrollback後の動きも確認できます。実車・Pi・ネットワークには接続しません。</p>
+    <span class="eyebrow">ブラウザの中だけで動く · 実車にはつながらない</span>
+    <h2>停車中にソフトを入れ替えて、走りの違いを見る</h2>
+    <p>コースを走って止まり、ステアリング ECU のソフトを更新して、同じコースをもう一度走ります。署名の検証、試験起動、自動で元に戻す判断は、すべてシミュレータ本体（sdv_core.wasm）が行います。このページは、操作を渡して結果を表示するだけです。</p>
   </section>
 
-  <article class="card" id="vehicleDemo">
-    <div class="vehicle-head"><h2>1. 同じコースを走る → 停止 → FOTA → もう一度走る</h2><span class="tag">仮想車両 · 実機接続なし</span></div>
-    <p class="sub">同じ操舵入力を更新前と更新後のimageに与えます。まず更新前のコースを走ると自動で停車し、停止中だけFOTAを開始できます。</p>
-    <canvas id="driveCanvas" class="vehicle-canvas" width="960" height="450" aria-label="同じ操舵入力を受けた更新前後の仮想車両軌跡"></canvas>
-    <div class="legend"><span><i class="dot"></i>更新前の軌跡</span><span><i class="dot new"></i>更新後の軌跡（点線は予測）</span></div>
+  <article class="card">
+    <div class="vehicle-head"><h2>1. コースを走る</h2><span class="tag" id="software">—</span></div>
+    <p class="sub">毎回同じ操作（まっすぐ → 左 → 右 → 左 → 停止）をします。</p>
+    <canvas id="driveCanvas" class="vehicle-canvas" aria-label="同じ操作で走った 2 回の軌跡"></canvas>
+    <div class="legend"><span><i class="dot"></i><span id="legendOld">前の走行</span></span><span><i class="dot new"></i><span id="legendNew">今回の走行</span></span></div>
     <div class="drive-toolbar">
-      <button id="driveBefore" class="primary">更新前のテスト走行</button>
-      <button id="driveAfter" disabled>更新後に同じコースを走る</button>
-      <span id="driveState" class="drive-state" role="status" aria-live="polite">停車中</span>
+      <button id="drive" class="primary" disabled>コースを走る</button>
+      <button id="estop" class="estop" aria-pressed="false" disabled>E-STOP</button>
+      <span id="driveState" class="drive-state" role="status" aria-live="polite">読み込み中</span>
       <span id="driveSpeed">0.0 km/h</span>
-      <span id="routeDelta" class="route-delta">まず更新前の走行をしてください</span>
+      <span class="toolbar-end"><label for="speed">再生速度</label> <select id="speed"><option value="1">1x</option><option value="2" selected>2x</option><option value="4">4x</option><option value="8">8x</option></select></span>
     </div>
-    <p class="drive-hint">更新中は車両を停止状態に保ちます。commit後は同じ入力列を再生し、軌跡がどれだけ変わったか重ねて表示します。失敗時はrollback後に同じactive imageで再走行します。</p>
+    <p id="routeDelta" class="route-delta">まず 1 回走ってください。</p>
+    <div class="chartwrap">
+      <svg id="steerChart" viewBox="0 0 640 200" role="img" aria-label="ステアリング ECU が出した舵角の時間変化"></svg>
+    </div>
   </article>
 
   <div class="layout">
     <section>
       <article class="card">
         <h2>2. 更新パッケージを選ぶ</h2>
-        <p class="sub">走行前または停車後に選択できます。どちらも署名済みパッケージを想定したシミュレーションです。</p>
-        <div class="variants" role="radiogroup" aria-label="更新内容">
-          <label class="variant"><input type="radio" name="variant" value="constant" checked>
-            <strong>定数を変更</strong><span id="packageChange">Steering gain: 0.80 → 1.50</span>
-            <span>同じ入力で舵角指令が一気に大きくなる</span>
-          </label>
-          <label class="variant"><input type="radio" name="variant" value="logic">
-            <strong>ロジックを変更</strong><span>Linear → deadzone + peak response</span>
-            <span>中心付近は鈍く、しきい値を超えると急に切れ込む</span>
-          </label>
+        <p class="sub">どれも本物の形式（SDVF）のファイルです。結合テストと同じものを使います。</p>
+        <h3>正しいソフト</h3>
+        <div class="variants">
+          <label class="variant"><input type="radio" name="package" value="steering_1_1_0" checked><strong>定数を変更</strong><span>舵角の上限を 0.10 rad に下げる</span></label>
+          <label class="variant"><input type="radio" name="package" value="steering_1_2_0"><strong>ロジックを変更</strong><span>0.05 rad までの小さい舵角を無視する</span></label>
         </div>
-
-        <div class="sliderrow">
-          <label for="inputAngle">Driver input</label>
-          <input id="inputAngle" type="range" min="-30" max="30" step="1" value="18">
-          <output id="inputValue" for="inputAngle">+18°</output>
+        <h3>問題のあるソフト</h3>
+        <div class="variants">
+          <label class="variant"><input type="radio" name="package" value="bad_hash"><strong>改ざん</strong><span>署名のあとで中身を 1 バイト書き換えた</span></label>
+          <label class="variant"><input type="radio" name="package" value="bad_signature"><strong>別の鍵で署名</strong><span>正規の鍵の名前を名乗っている</span></label>
+          <label class="variant"><input type="radio" name="package" value="downgrade"><strong>古い版</strong><span>v0.9.0。署名は正しい</span></label>
+          <label class="variant"><input type="radio" name="package" value="no_boot"><strong>起動しない</strong><span>署名は正しいが、立ち上がらない</span></label>
+          <label class="variant"><input type="radio" name="package" value="no_alive"><strong>応答しない</strong><span>立ち上がるが、すぐ黙る</span></label>
         </div>
-        <div class="metricrow" aria-live="polite">
-          <div class="metric"><span>更新前の出力</span><strong id="oldOutput">+14.4°</strong></div>
-          <div class="metric"><span>更新案の出力</span><strong id="newOutput">+18.0°</strong></div>
-          <div class="metric"><span>出力差</span><strong id="outputDelta">+3.6°</strong></div>
-        </div>
-        <div class="chartwrap">
-          <svg id="responseChart" viewBox="0 0 640 260" role="img" aria-label="入力角に対する更新前と更新案のステアリング出力"></svg>
-          <div class="legend"><span><i class="dot"></i>更新前</span><span><i class="dot new"></i>更新案</span></div>
-        </div>
-      </article>
-
-      <article class="card">
-        <h2>3. A/B image領域</h2>
-        <p class="sub">更新データはinactive slotへ先に書き、試験中はactive slotを残します。</p>
-        <div class="slots" aria-live="polite">
-          <div class="slot active" id="slotA"><span class="slotname">Slot A</span><span class="slotstate" id="stateA">active</span><p id="imageA">v1.0.0 · gain 0.80 · linear</p></div>
-          <div class="slot" id="slotB"><span class="slotname">Slot B</span><span class="slotstate" id="stateB">fallback</span><p id="imageB">v0.9.0 · gain 0.80 · linear</p></div>
-        </div>
-        <p class="sub" id="activeSummary" aria-live="polite">active slot: A · v1.0.0</p>
+        <p class="check" id="check" aria-live="polite">—</p>
       </article>
     </section>
 
     <section>
       <article class="card">
-        <h2>4. 停車中にFOTAを実行</h2>
-        <p class="sub">更新前のテスト走行を終えて停止すると実行できます。成功時はcandidateをactiveへcommit、失敗時はactive slotを維持してrollbackします。</p>
+        <h2>3. 更新する</h2>
+        <p class="sub">いつでも押せます。始めてよいかは VCU が決めるので、走行中に押すと断られます。</p>
         <div class="flow" aria-label="更新の進行状況">
-          <div class="flowstep" data-step="0"><b>01</b>署名検証</div>
-          <div class="flowstep" data-step="1"><b>02</b>inactiveへ書込</div>
-          <div class="flowstep" data-step="2"><b>03</b>digest検証</div>
-          <div class="flowstep" data-step="3"><b>04</b>試験起動</div>
-          <div class="flowstep" data-step="4"><b>05</b>health確認</div>
-          <div class="flowstep" data-step="5"><b>06</b>commit</div>
+          <div class="flowstep"><b>01</b>依頼</div>
+          <div class="flowstep"><b>02</b>転送</div>
+          <div class="flowstep"><b>03</b>検証</div>
+          <div class="flowstep"><b>04</b>試験起動</div>
+          <div class="flowstep"><b>05</b>観察</div>
+          <div class="flowstep"><b>06</b>確定</div>
         </div>
-        <div class="progress" id="progress" role="progressbar" aria-label="FOTA進行状況" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="progressFill"></i></div>
-        <div class="status" id="status" role="status" aria-live="polite">先に「更新前のテスト走行」を行い、車両を停止させてください。</div>
-        <label class="inject"><input id="failHealth" type="checkbox"><span><strong>health checkを失敗させる</strong><br>試験起動のあとhealth checkで異常を注入し、active slotが保持されることを確認します。</span></label>
+        <div class="progress" id="progress" role="progressbar" aria-label="転送の進み" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="progressFill"></i></div>
+        <div class="status" id="status" role="status" aria-live="polite">読み込み中</div>
+        <label class="inject"><input id="cutChannel" type="checkbox"><span><strong>更新の通信を切る</strong><br>転送の途中で切って戻すと、続きから送ります。10 秒進まなければ、VCU があきらめます。</span></label>
         <div class="actions">
-          <button id="runUpdate" class="primary" disabled>停車中にFOTAを実行</button>
-          <button id="resetDemo">最初から</button>
-          <span class="tag" id="targetSlot">書込先: Slot B</span>
+          <button id="runUpdate" class="primary" disabled>更新する</button>
+          <button id="cancelUpdate" disabled>更新をやめる</button>
+          <button id="reset" disabled>最初から</button>
         </div>
-        <ol id="eventLog" class="log" aria-label="更新イベント"></ol>
+        <ol id="eventLog" class="log" aria-label="更新イベントログ"></ol>
       </article>
       <article class="card">
-        <h2>このデモで見せるFOTAの要点</h2>
-        <div class="explain">
-          <div><strong>activeを残す</strong><span>新imageはinactiveへ書くため、更新中も現在のimageを保持します。</span></div>
-          <div><strong>検証して試す</strong><span>digestを確認し、candidateのhealthを見てから切替えます。</span></div>
-          <div><strong>失敗時は戻る</strong><span>candidateが失敗してもactive slotは切り替わりません。</span></div>
+        <h2>ECU の中のソフト</h2>
+        <p class="sub">新しいソフトは、使っていない側に書きます。確定するまで、今のソフトは残ります。</p>
+        <div class="slots">
+          <div class="slot" id="slotA"><span class="slotname">Slot A</span><span class="slotstate"></span><p></p></div>
+          <div class="slot" id="slotB"><span class="slotname">Slot B</span><span class="slotstate"></span><p></p></div>
         </div>
-        <p class="note"><strong>デモ専用:</strong> ここでは実際の署名・暗号鍵・ECU image・Pi上のファイル書込みは行いません。走りの差が見えるよう操舵応答を誇張したモデルをブラウザ内で再現しています。</p>
+        <p class="sub" id="activeSummary" aria-live="polite">—</p>
+        <p class="note"><strong>本物と違うところ:</strong> 新しいソフトの中身は機械語ではなく、「どう振る舞うか」を書いた小さなデータです。署名の鍵は公開されたデモ用で、何も守りません。</p>
       </article>
     </section>
   </div>
 </main>
-<footer>実装の範囲とPi 5でのセットアップは <a href="fota.html">FOTA実装・運用ページ</a> を参照してください。</footer>
+<footer>仕組みは <a href="https://github.com/Hidenori24/SDV/blob/main/docs/design/07_ecu_architecture.md">設計文書の 11 章</a>、Pi 5 での更新は <a href="fota.html">FOTA 実装・手順</a> を見てください。</footer>
 <script src="fota-demo.js"></script>
 </body>
 </html>

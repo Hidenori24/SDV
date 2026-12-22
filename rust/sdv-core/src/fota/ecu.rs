@@ -8,12 +8,14 @@
 use super::auth::{AuthenticatedCtrl, CtrlReceiver};
 use super::image::LogicalImage;
 use super::keys::{ctrl_key, TRUST_KEYS};
+use super::log::ecu_name;
 use super::store::{MemBoot, MemImages, StoreError};
 use crate::nvm::crc32;
 use sdv_fota::{
-    BootControl, Ecu, FotaInstaller, InstallError, ValidationContext, ValidationError,
-    SIGNAL_IF_VERSION,
+    parse_package, validate_package, BootControl, BootState, Ecu, FotaInstaller, InstallError,
+    Slot, ValidationContext, ValidationError, SIGNAL_IF_VERSION,
 };
+use serde::Serialize;
 
 /// Payload bytes of one block on the update channel.
 pub const BLOCK_BYTES: usize = 256;
@@ -155,6 +157,28 @@ pub struct BlockAck {
     pub ecu: Ecu,
     pub session: u32,
     pub next: u32,
+}
+
+/// Verdict of an ECU on a package, see [`EcuUpdater::check`].
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct PackageCheck {
+    /// Error code of ADR-0005, empty when the ECU would take the package.
+    pub error: &'static str,
+    /// Only for a package that verifies: nothing in another one can be trusted.
+    pub version: Option<String>,
+    pub image: Option<LogicalImage>,
+}
+
+/// An ECU's software for a display.
+#[derive(Clone, Debug, PartialEq, Serialize)]
+pub struct EcuView {
+    pub ecu: &'static str,
+    /// Name of the last event (`UpdateState::event`), `idle` before the first update.
+    pub state: &'static str,
+    pub error: &'static str,
+    pub active_slot: &'static str,
+    pub active_version: String,
+    pub trial_version: Option<String>,
 }
 
 enum Phase {
@@ -371,15 +395,54 @@ impl EcuUpdater {
         })
     }
 
-    fn verify(&mut self, package: &[u8]) {
-        let state = *self.installer.boot_control.boot_state();
-        let context = ValidationContext {
+    /// What makes a package fit this ECU, given its boot state.
+    fn requirements<'a>(&self, state: &'a BootState) -> ValidationContext<'a> {
+        ValidationContext {
             target_ecu: self.ecu,
             current_version: &state.active_version,
             highest_security_version: state.highest_security_version,
             config_schema: self.config_schema,
             signal_if_version: SIGNAL_IF_VERSION,
-        };
+        }
+    }
+
+    /// Verify a package like a received one, but keep nothing.
+    pub fn check(&self, package: &[u8]) -> PackageCheck {
+        let state = self.installer.boot_control.boot_state();
+        let validated = parse_package(package)
+            .and_then(|p| validate_package(&p, &TRUST_KEYS, &self.requirements(state)));
+        match validated {
+            Ok(package) => PackageCheck {
+                error: UpdateError::None.code(),
+                version: Some(package.manifest().image.version.as_str().into()),
+                image: LogicalImage::from_payload(package.payload()),
+            },
+            Err(error) => PackageCheck {
+                error: validation_error(error).code(),
+                version: None,
+                image: None,
+            },
+        }
+    }
+
+    pub fn view(&self) -> EcuView {
+        let boot = self.installer.boot_control.boot_state();
+        EcuView {
+            ecu: ecu_name(self.ecu),
+            state: self.status.state.event(),
+            error: self.status.error.code(),
+            active_slot: match boot.active {
+                Slot::A => "A",
+                Slot::B => "B",
+            },
+            active_version: boot.active_version.as_str().into(),
+            trial_version: boot.trial.map(|trial| trial.version.as_str().into()),
+        }
+    }
+
+    fn verify(&mut self, package: &[u8]) {
+        let state = *self.installer.boot_control.boot_state();
+        let context = self.requirements(&state);
         match self.installer.stage_package(package, &TRUST_KEYS, &context) {
             Ok(_) => {
                 self.phase = Phase::Staged;
