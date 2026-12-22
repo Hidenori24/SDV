@@ -5,7 +5,6 @@ pub mod bus;
 pub mod config;
 pub mod config_log;
 pub mod failsafe;
-#[cfg(feature = "fota-simulator")]
 pub mod fota;
 pub mod model;
 pub mod nvm;
@@ -574,4 +573,29 @@ pub extern "C" fn sdv_scenario_json() {
 #[no_mangle]
 pub extern "C" fn sdv_demo_scenario_json() {
     set_buf(scenario::to_json(&scenario::Scenario::demo()).into_bytes());
+}
+
+/// Load a signed update package (SDVF, ADR-0005) under the UTF-8 name that `update` events of a scenario
+/// use. It stays loaded across resets. The ECU verifies it when it is sent, not here. 0 ok, 2 name not UTF-8.
+#[no_mangle]
+pub extern "C" fn sdv_update_add_package(
+    name_ptr: *const u8,
+    name_len: i32,
+    package_ptr: *const u8,
+    package_len: i32,
+) -> i32 {
+    let Ok(name) = std::str::from_utf8(host_bytes(name_ptr, name_len)) else {
+        return 2;
+    };
+    let package = host_bytes(package_ptr, package_len).to_vec();
+    with_sim(|s| s.add_update_package(name, package));
+    0
+}
+
+/// Put the log of the software updates since the last reset into the buffer, one JSON object per line:
+/// `{t, ecu, event, from_version, to_version, detail}` (see `fota::log`).
+#[no_mangle]
+pub extern "C" fn sdv_update_log_jsonl() {
+    let log = with_sim(|s| s.update_log().to_jsonl());
+    set_buf(log.into_bytes());
 }

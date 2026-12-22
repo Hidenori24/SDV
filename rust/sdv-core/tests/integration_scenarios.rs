@@ -64,6 +64,37 @@ fn buf() -> String {
     .to_string()
 }
 
+/// Make the packages in `packages/*.sdvf` known to the `update` events, by file name.
+fn add_packages() {
+    for entry in std::fs::read_dir(root().join("packages")).unwrap() {
+        let path = entry.unwrap().path();
+        let name = path.file_stem().unwrap().to_str().unwrap();
+        let bytes = std::fs::read(&path).unwrap();
+        with_text(name, |p, n| {
+            sdv_update_add_package(p, n, bytes.as_ptr(), bytes.len() as i32)
+        });
+    }
+}
+
+/// The update log must have the expected events in the expected order, and every field that is given.
+fn evaluate_update_log(expected: &[Value]) -> Vec<String> {
+    sdv_update_log_jsonl();
+    let log: Vec<Value> = buf()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect();
+    let same = log.len() == expected.len()
+        && log
+            .iter()
+            .zip(expected)
+            .all(|(l, e)| e.as_object().unwrap().iter().all(|(k, v)| &l[k] == v));
+    if same {
+        vec![]
+    } else {
+        vec![format!("update log: expected {expected:?}, got {log:?}")]
+    }
+}
+
 fn run(
     scenario: &Value,
     seconds: f64,
@@ -212,6 +243,7 @@ fn scenario_cases_meet_their_expectations() {
         "expected the scenario cases to be found, got {files:?}"
     );
 
+    add_packages();
     let mut all = Vec::new();
     for file in &files {
         let case: Value = serde_json::from_str(&std::fs::read_to_string(file).unwrap()).unwrap();
@@ -221,7 +253,11 @@ fn scenario_cases_meet_their_expectations() {
             case.get("config"),
             case.get("trial_ms").map(|v| v.as_i64().unwrap() as i32),
         );
-        for failure in evaluate(&rows, case["expect"].as_array().unwrap()) {
+        let mut failures = evaluate(&rows, case["expect"].as_array().unwrap());
+        if let Some(expected) = case["expect_update_log"].as_array() {
+            failures.extend(evaluate_update_log(expected));
+        }
+        for failure in failures {
             all.push(format!("{}: {failure}", case["name"].as_str().unwrap()));
         }
     }

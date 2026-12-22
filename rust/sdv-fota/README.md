@@ -56,7 +56,7 @@ SDV の FOTA（ECU ソフトの更新・試験適用・ロールバック。[ADR
 
 ## 複数 ECU の更新（`CampaignManager`）
 
-車両停止・Safety が正常・他に更新中の ECU がない、を開始条件に、最大 `MAX_CAMPAIGN_ECUS`（4）個の更新対象を**一つずつ** Request → Activate → Commit と進めます。`recheck` を周期タスクから呼ぶと、車両が動いた・Safety の状態が変わったときに対象へ Abort を出します。17 バイトの checkpoint（CRC32 つき）を NvM に保存・復元でき、VCU の再起動後も続けられます。`sdv-core` の optional feature `fota-simulator` が、これを模擬の車速と VCU の Safety 状態につなぎます。VCU 本体への統合と、通信の経路（`CampaignTransport` の実装）は未完了です（[#153](https://github.com/Hidenori24/SDV/issues/153)、[#154](https://github.com/Hidenori24/SDV/issues/154)）。
+車両停止・Safety が正常・他に更新中の ECU がない、を開始条件に、最大 `MAX_CAMPAIGN_ECUS`（4）個の更新対象を**一つずつ** Request → Activate → Commit と進めます。`recheck` を周期タスクから呼ぶと、車両が動いた・Safety の状態が変わったときに対象へ Abort を出します。17 バイトの checkpoint（CRC32 つき）を NvM に保存・復元でき、VCU の再起動後も続けられます。シミュレータ（`sdv-core` の `fota/`）は、これを VCU の周期タスクから動かし、`CampaignTransport` を仮想バスと更新チャネルの上に実装しています。実車の通信の経路（診断クライアント）は未実装です。
 
 ## テスト
 

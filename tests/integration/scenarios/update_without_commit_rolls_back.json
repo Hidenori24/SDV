@@ -1,0 +1,47 @@
+{
+  "name": "update_without_commit_rolls_back",
+  "description": "試験適用中に VCU が止まり Commit が来なければ、ECU が自分で前のソフトに戻る",
+  "seconds": 10,
+  "scenario": {
+    "name": "update_without_commit_rolls_back",
+    "events": [
+      {
+        "at_s": 1,
+        "action": "update",
+        "target": "steering",
+        "package": "steering_1_1_0"
+      },
+      {
+        "at_s": 2,
+        "action": "vcu_stall"
+      }
+    ]
+  },
+  "expect": [
+    {
+      "kind": "at",
+      "t": 3,
+      "signal": "failsafe_steering",
+      "op": ">=",
+      "value": 2
+    }
+  ],
+  "expect_update_log": [
+    {
+      "event": "requested"
+    },
+    {
+      "event": "receiving"
+    },
+    {
+      "event": "staged"
+    },
+    {
+      "event": "trial_started"
+    },
+    {
+      "event": "rolled_back",
+      "detail": "TIMEOUT"
+    }
+  ]
+}

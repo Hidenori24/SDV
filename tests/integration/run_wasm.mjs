@@ -5,12 +5,12 @@
 import { readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { load, evaluate } from "./lib.mjs";
+import { load, evaluate, evaluateUpdateLog } from "./lib.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
 const root = join(here, "../..");
 const wasmPath = process.argv[2] ?? join(root, "rust/sdv-core/target/wasm32-unknown-unknown/release/sdv_core.wasm");
-const { run } = await load(wasmPath);
+const { run, addPackage, updateLog } = await load(wasmPath);
 
 let failed = 0, passed = 0;
 const report = (name, failures) => {
@@ -47,11 +47,15 @@ for (const [file, events] of GOLDEN) {
 }
 
 // ---- 2) scenario cases with expectations ----
+const packages = join(here, "packages");
+for (const file of readdirSync(packages).filter((f) => f.endsWith(".sdvf"))) addPackage(file.replace(".sdvf", ""), readFileSync(join(packages, file)));
 const dir = join(here, "scenarios");
 for (const file of readdirSync(dir).filter((f) => f.endsWith(".json")).sort()) {
   const c = JSON.parse(readFileSync(join(dir, file), "utf8"));
   const rows = run(c.scenario, c.seconds, c.config, c.trial_ms);
-  report(`scenario ${c.name} (${c.expect.length} checks)`, evaluate(rows, c.expect));
+  const failures = evaluate(rows, c.expect);
+  if (c.expect_update_log) failures.push(...evaluateUpdateLog(updateLog(), c.expect_update_log));
+  report(`scenario ${c.name} (${c.expect.length} checks${c.expect_update_log ? " + update log" : ""})`, failures);
 }
 
 console.log(`\n${passed} passed, ${failed} failed`);

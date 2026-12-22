@@ -1,0 +1,76 @@
+{
+  "name": "update_estop_aborts",
+  "description": "更新中でも E-Stop はすぐ効き、更新は中止されて前のソフトに戻る。解除すればまた走れる",
+  "seconds": 10,
+  "scenario": {
+    "name": "update_estop_aborts",
+    "steps": [
+      {
+        "until_s": 6
+      }
+    ],
+    "after": {
+      "throttle": 0.6
+    },
+    "events": [
+      {
+        "at_s": 1,
+        "action": "update",
+        "target": "steering",
+        "package": "steering_1_1_0"
+      },
+      {
+        "at_s": 2,
+        "action": "estop"
+      },
+      {
+        "at_s": 4,
+        "action": "estop_release"
+      }
+    ]
+  },
+  "expect": [
+    {
+      "kind": "first",
+      "between": [
+        2.0,
+        2.15
+      ],
+      "signal": "state",
+      "op": "==",
+      "value": 2
+    },
+    {
+      "kind": "at",
+      "t": 5,
+      "signal": "state",
+      "op": "==",
+      "value": 0
+    },
+    {
+      "kind": "at",
+      "t": 9.9,
+      "signal": "v",
+      "op": ">",
+      "value": 0.5
+    }
+  ],
+  "expect_update_log": [
+    {
+      "event": "requested"
+    },
+    {
+      "event": "receiving"
+    },
+    {
+      "event": "staged"
+    },
+    {
+      "event": "trial_started"
+    },
+    {
+      "event": "rolled_back",
+      "detail": "ABORTED"
+    }
+  ]
+}

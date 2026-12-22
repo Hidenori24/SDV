@@ -241,3 +241,57 @@ fn json_events_reproduce_the_cpp_fault_injection_logs() {
         check_against(golden, &rows);
     }
 }
+
+#[test]
+fn update_events_name_an_updatable_ecu_and_a_package() {
+    let ok = r#"{"events":[
+        {"at_s":1,"action":"update","target":"steering","package":"new"},
+        {"at_s":2,"action":"update_channel_down"},{"at_s":3,"action":"update_channel_up"}]}"#;
+    let parsed = scenario::parse(ok).unwrap();
+    assert_eq!(
+        scenario::parse(&scenario::to_json(&parsed)).unwrap(),
+        parsed
+    );
+    let bad = r#"{"events":[
+        {"at_s":1,"action":"update","package":"new"},
+        {"at_s":1,"action":"update","target":"steering"},
+        {"at_s":1,"action":"update","target":"steering","package":""},
+        {"at_s":1,"action":"update","target":"vehicledynamics","package":"new"},
+        {"at_s":1,"action":"stall","target":"steering","package":"new"}]}"#;
+    assert_eq!(
+        errs(bad),
+        [
+            "events[0].target",
+            "events[1].package",
+            "events[2].package",
+            "events[3].target",
+            "events[4].package"
+        ]
+    );
+}
+
+#[test]
+fn an_update_event_with_an_unknown_package_is_refused_and_logged() {
+    let mut sim = Sim::new();
+    sim.set_scenario(
+        scenario::parse(
+            r#"{"events":[{"at_s":1,"action":"update","target":"steering","package":"new"}]}"#,
+        )
+        .unwrap(),
+    );
+    sim.set_use_scenario(true);
+    for _ in 0..200 {
+        sim.step_10ms();
+    }
+    let log: Vec<serde_json::Value> = sim
+        .update_log()
+        .to_jsonl()
+        .lines()
+        .map(|l| serde_json::from_str(l).unwrap())
+        .collect();
+    assert_eq!(log.len(), 1);
+    assert_eq!(log[0]["event"], "refused");
+    assert_eq!(log[0]["ecu"], "steering");
+    assert_eq!(log[0]["detail"], "UNKNOWN_PACKAGE");
+    assert!((log[0]["t"].as_f64().unwrap() - 1.0).abs() < 0.02);
+}

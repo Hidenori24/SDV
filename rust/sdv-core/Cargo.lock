@@ -169,6 +169,7 @@ name = "sdv-core"
 version = "0.1.0"
 dependencies = [
  "sdv-fota",
+ "sdv-sec",
  "serde",
  "serde_json",
 ]
@@ -177,8 +178,10 @@ dependencies = [
 name = "sdv-fota"
 version = "0.1.0"
 dependencies = [
+ "libc",
  "sdv-sec",
  "serde",
+ "serde_json",
 ]
 
 [[package]]

@@ -9,7 +9,8 @@
 //! - the input at time `t` is the first step with `t < until_s`, else `after` (all zero by default)
 //! - a step or `after` may set `"gear": "N" | "D" | "R"` (ADR-0007); it is D when left out
 //! - events fire once when the simulated time (the plant's clock, which freezes if the plant is stalled)
-//!   reaches `at_s`; they are what `sdv_sim --stall` does on the C++ side, plus E-Stop and bus faults
+//!   reaches `at_s`; they are what `sdv_sim --stall` does on the C++ side, plus E-Stop, bus faults and
+//!   software updates (`{"at_s": 3, "action": "update", "target": "steering", "package": "<name>"}`)
 
 use crate::config::ConfigError;
 use crate::model::Gear;
@@ -79,11 +80,16 @@ pub enum Action {
     /// Stall / resume the VCU.
     VcuStall,
     VcuResume,
+    /// Software update (ADR-0005) of the ECU `target` with the package loaded as `package`.
+    Update,
+    /// Update channel down / up.
+    UpdateChannelDown,
+    UpdateChannelUp,
 }
 
 impl Action {
     fn needs_target(self) -> bool {
-        matches!(self, Action::Stall | Action::Resume)
+        matches!(self, Action::Stall | Action::Resume | Action::Update)
     }
 }
 
@@ -96,13 +102,15 @@ pub enum Target {
     Vehicledynamics,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Serialize, Deserialize)]
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Event {
     pub at_s: f32,
     pub action: Action,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub target: Option<Target>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub package: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -276,12 +284,33 @@ pub fn validate(s: &Scenario) -> Vec<ConfigError> {
         }
         if e.action.needs_target() != e.target.is_some() {
             let reason = if e.action.needs_target() {
-                "required for stall / resume"
+                "required for stall / resume / update"
             } else {
-                "only allowed for stall / resume"
+                "only allowed for stall / resume / update"
             };
             out.push(ConfigError {
                 path: format!("events[{i}].target"),
+                reason: reason.into(),
+            });
+        }
+        if e.action == Action::Update && e.target == Some(Target::Vehicledynamics) {
+            out.push(ConfigError {
+                path: format!("events[{i}].target"),
+                reason: "not an ECU: only engine / brake / steering can be updated".into(),
+            });
+        }
+        let package_ok = match (&e.package, e.action) {
+            (Some(name), Action::Update) => !name.is_empty(),
+            (package, action) => package.is_none() && action != Action::Update,
+        };
+        if !package_ok {
+            let reason = if e.action == Action::Update {
+                "required for update"
+            } else {
+                "only allowed for update"
+            };
+            out.push(ConfigError {
+                path: format!("events[{i}].package"),
                 reason: reason.into(),
             });
         }

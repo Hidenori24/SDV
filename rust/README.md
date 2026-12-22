@@ -6,7 +6,6 @@ SDV の Model 層（engine / brake / steering / vehicle dynamics）と 10ms 固�
 ```bash
 cd rust/sdv-core
 cargo test                                            # C++の参照ログとの照合を含む
-cargo test --features fota-simulator                  # FOTA campaign と Sim の条件連携
 cargo build --release --target wasm32-unknown-unknown # -> target/wasm32-unknown-unknown/release/sdv_core.wasm
 ```
 
@@ -23,7 +22,8 @@ cargo build --release --target wasm32-unknown-unknown # -> target/wasm32-unknown
 - `tests/bus_faults.rs` / `tests/wasm_api.rs`: 遅延・欠損・バス断・VCU停止とフェイルセーフ、C ABI
 - `tests/ecu_bus.rs` / `tests/bus.rs`: ECUごとのRTE、バスの配送・遅延・バスマトリクス
 - `tests/swc_rte.rs`: SWC単体と、RTEが独立していること
-- `fota.rs`（optional feature `fota-simulator`）: `sdv-fota` のClassic campaign policyをSimの車速・VCU Safety状態に結合。走行中、Degraded/EStop、別更新中の開始拒否と、走行開始/EStop時の中断を確認する。既定のWASM構成にはFOTA依存を含めない
+- `fota/`: ECU ごとのソフト更新（[ADR-0005](../docs/adr/ADR-0005-fota.md)、図は [07 の 11 章](../docs/design/07_ecu_architecture.md)）。`vcu.rs` 更新の司令塔、`ecu.rs` 受信・検証・試験適用、`channel.rs` 更新チャネル、`auth.rs` UpdateCtrl の MAC、`image.rs` 論理イメージ、`store.rs` A/B 面、`log.rs` 更新イベントログ、`keys.rs` デモ鍵。方針と検証は `sdv-fota` を使う
+- `tests/fota_ecu.rs` / `tests/fota_sim.rs`: ECU 単体と、VCU・Watchdog・E-Stop・バス障害を合わせた更新。`tests/fota_packages.rs` は結合テスト用の署名済みパッケージが最新かを確かめる（作り直しは `SDV_WRITE_PACKAGES=1 cargo test --test fota_packages`）
 
 ## Config（車の諸元・物理・調整値・JSON）
 [ADR-0003](../docs/adr/ADR-0003-config-nvm.md)（改訂1: schema 2）の Config（`config.rs`）。4 つに分ける。
@@ -182,6 +182,8 @@ post-cutover commit/rollback are not connected yet.
 | `sdv_nvm_corrupt(slot)` | 故障注入: 面の中央の1バイトを反転 |
 | `sdv_alloc(n)` / `sdv_free(ptr, n)` | ホストが文字列・バイト列を渡すためのメモリ確保 |
 | `sdv_set_scenario(ptr, len)` / `sdv_scenario_json()` / `sdv_demo_scenario_json()` | シナリオJSONの検証と設定（0 成功 / 1 不正（理由は1行1件でバッファ）/ 2 文字コード不正。不正なら実行中のシナリオは不変）、実行中・内蔵デモのJSON取得。`sdv_use_scenario(1)` で有効、`sdv_reset()` で最初から再生 |
+| `sdv_update_add_package(name, len, ptr, len)` | 署名済みの更新パッケージ（SDVF）に名前を付けて読み込む。シナリオの `{"at_s":3,"action":"update","target":"steering","package":"<名前>"}` が使う。検証は送られた ECU が行う |
+| `sdv_update_log_jsonl()` | ソフト更新のイベントログ（1 行 1 件の JSON）をバッファへ。リセットで空になる |
 | `sdv_set_stall(component, on)` | SWC の故障注入。component: 0 engine / 1 brake / 2 steering / 3 vehicledynamics |
 | `sdv_step(n)` | 10ms × n 進める |
 | `sdv_out_ptr()` / `sdv_out_len()` | 出力バッファ（f32）: `t,x,y,yaw,v,yaw_rate,wheel_omega,throttle,brake,steer,drive_accel_cmd,brake_decel_cmd,steer_angle_cmd,estop,system_state` に続けて、SWCごとの無応答時間 `silent_ms`（engine, brake, steering, vehicledynamics）。続いて ECU（engine, brake, steering）ごとのフェイルセーフ状態（bit0: DriverInput途絶, bit1: Safety途絶）。続いて注入中の故障（1.0 = 有効）: stalled[engine, brake, steering, plant, vcu], bus_down。続いて試験適用: [28] 状態（0 なし / 1 試験中 / 2 合格 / 3 不合格）、[29] 残り ms、[30] 不合格の理由（1 Degraded / 2 EStop）、[31] 起動中の Config の世代（0 = 既定値）。全32要素 |

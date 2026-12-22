@@ -58,10 +58,12 @@ SDV v1として「更新で挙動が変わる」を成立させる。
 
 - 期待される成果:
   - 同一入力でもConfig変更により挙動が変わる（達成）
-  - ログに「Config version」「適用時刻」が残る（**未実装**）
-  - 更新直後に Degraded / EStop になったら自動でロールバック（試験適用、**未実装**）
+  - 「Config version」と適用時刻が残る（達成。CSV とは別の履歴 `sdv_config_log_json`）
+  - 更新直後に Degraded / EStop になったら自動でロールバック（試験適用、達成）
 
 ## Update（v1+：SWC差し替え）
+
+> FOTA として [ADR-0005](../adr/ADR-0005-fota.md) で設計し直し、シミュレータに実装した（[07 の 11 章](07_ecu_architecture.md)）。以下は当初の方針メモ。
 
 v1+で、Control系（例：速度制限/クルコン）を差し替え可能にする。
 

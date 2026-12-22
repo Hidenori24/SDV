@@ -1,0 +1,53 @@
+{
+  "name": "update_no_boot_rolls_back",
+  "description": "起動しないイメージは、試行回数が切れると前のソフトに戻る。Watchdog が気づくより早い",
+  "seconds": 6,
+  "scenario": {
+    "name": "update_no_boot_rolls_back",
+    "after": {
+      "steer": 1
+    },
+    "events": [
+      {
+        "at_s": 1,
+        "action": "update",
+        "target": "steering",
+        "package": "no_boot"
+      }
+    ]
+  },
+  "expect": [
+    {
+      "kind": "always",
+      "from": 0,
+      "to": 6,
+      "signal": "state",
+      "op": "==",
+      "value": 0
+    },
+    {
+      "kind": "at",
+      "t": 5.9,
+      "signal": "steer_angle_cmd",
+      "op": ">",
+      "value": 0.3
+    }
+  ],
+  "expect_update_log": [
+    {
+      "event": "requested"
+    },
+    {
+      "event": "receiving"
+    },
+    {
+      "event": "staged"
+    },
+    {
+      "event": "rolled_back",
+      "from_version": "1.0.0",
+      "to_version": "1.1.0",
+      "detail": "BOOT_FAILED"
+    }
+  ]
+}

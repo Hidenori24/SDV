@@ -4,8 +4,11 @@
 //! (10 ms ticks). With zero delay a frame sent in a tick is delivered in the same tick,
 //! at the next `deliver()` call.
 
+use crate::fota::auth::AuthenticatedCtrl;
+use crate::fota::ecu::UpdateStatus;
 use crate::model::{Gear, VehicleState};
 use crate::rte::{DriverInput, Rte, Safety, SystemState};
+use sdv_fota::Ecu;
 
 /// A participant on the bus. `Plant` is the physical world (not an ECU).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -40,6 +43,10 @@ pub enum Frame {
     CmdBrake(f32),
     /// Steering -> Plant, 10 ms
     CmdSteer(f32),
+    /// VCU -> the ECU being updated, on events and repeated until it takes effect (ADR-0005)
+    UpdateCtrl(AuthenticatedCtrl),
+    /// ECU being updated -> VCU, on changes and in answer to UpdateCtrl
+    UpdateStatus(UpdateStatus),
 }
 
 /// Versioned wire format for transferring one bus frame without allocation.
@@ -76,6 +83,8 @@ pub enum FrameWireError {
     InvalidEnum,
     InvalidAliveIndex,
     NonFiniteValue,
+    /// Update frames only exist in the simulator: on the Pi the whole process is updated.
+    NoWireFormat,
 }
 
 impl Frame {
@@ -86,6 +95,13 @@ impl Frame {
             Frame::Safety(_) => &[Node::Engine, Node::Brake, Node::Steering, Node::Plant],
             Frame::Alive { .. } | Frame::VehicleState(_) => &[Node::Vcu],
             Frame::CmdDrive(_) | Frame::CmdBrake(_) | Frame::CmdSteer(_) => &[Node::Plant],
+            Frame::UpdateCtrl(frame) => match frame.ctrl.ecu {
+                Ecu::Engine => &[Node::Engine],
+                Ecu::Brake => &[Node::Brake],
+                Ecu::Steering => &[Node::Steering],
+                Ecu::Vehicle => &[],
+            },
+            Frame::UpdateStatus(_) => &[Node::Vcu],
         }
     }
 
@@ -105,6 +121,16 @@ impl Frame {
             Frame::CmdDrive(v) => rte.cmd.drive_accel_cmd = v,
             Frame::CmdBrake(v) => rte.cmd.brake_decel_cmd = v,
             Frame::CmdSteer(v) => rte.cmd.steer_angle_cmd = v,
+            Frame::UpdateCtrl(v) => rte.update_ctrl = Some(v),
+            Frame::UpdateStatus(v) => {
+                let index = match v.ecu {
+                    Ecu::Engine => ALIVE_ENGINE_INDEX,
+                    Ecu::Brake => ALIVE_BRAKE_INDEX,
+                    Ecu::Steering => ALIVE_STEERING_INDEX,
+                    Ecu::Vehicle => return,
+                };
+                rte.update_status[index] = Some(v);
+            }
         }
     }
 
@@ -159,6 +185,9 @@ impl Frame {
             Frame::CmdDrive(_) => (FRAME_KIND_CMD_DRIVE, COMMAND_PAYLOAD_SIZE),
             Frame::CmdBrake(_) => (FRAME_KIND_CMD_BRAKE, COMMAND_PAYLOAD_SIZE),
             Frame::CmdSteer(_) => (FRAME_KIND_CMD_STEER, COMMAND_PAYLOAD_SIZE),
+            Frame::UpdateCtrl(_) | Frame::UpdateStatus(_) => {
+                return Err(FrameWireError::NoWireFormat);
+            }
         };
 
         output.fill(0);
@@ -204,6 +233,7 @@ impl Frame {
             Frame::CmdDrive(value) | Frame::CmdBrake(value) | Frame::CmdSteer(value) => {
                 put_f32(payload, 0, value);
             }
+            Frame::UpdateCtrl(_) | Frame::UpdateStatus(_) => {}
         }
 
         let checksum_offset = payload_end;
@@ -552,50 +582,38 @@ struct InFlight {
     frame: Frame,
 }
 
-#[derive(Debug)]
-pub struct Bus {
-    delay_ticks: u64,
+/// Delay, loss and break of a link (the vehicle bus, the update channel).
+#[derive(Clone, Copy, Debug)]
+pub struct LinkFaults {
+    /// Ticks (10 ms) from sending to delivery.
+    pub delay_ticks: u64,
     loss_permille: u32,
-    down: bool,
-    /// Deterministic generator for frame loss, so a run is reproducible.
+    /// Every message is lost.
+    pub down: bool,
+    /// Deterministic generator for the loss, so a run is reproducible.
     rng: u32,
-    inflight: Vec<InFlight>,
 }
 
-impl Default for Bus {
+impl Default for LinkFaults {
     fn default() -> Self {
-        Self::new(0)
-    }
-}
-
-impl Bus {
-    pub fn new(delay_ticks: u64) -> Self {
         Self {
-            delay_ticks,
+            delay_ticks: 0,
             loss_permille: 0,
             down: false,
             rng: 0x1234_5678,
-            inflight: Vec::new(),
         }
     }
+}
 
-    /// Delay of the vehicle bus in ticks (10 ms) for frames sent from now on.
-    pub fn set_delay_ticks(&mut self, ticks: u64) {
-        self.delay_ticks = ticks;
-    }
-
-    /// Probability (per mille) that a frame is lost on the vehicle bus.
+impl LinkFaults {
+    /// Probability (per mille) that a message is lost.
     pub fn set_loss_permille(&mut self, permille: u32) {
         self.loss_permille = permille.min(1000);
     }
 
-    /// Bus down: every frame on the vehicle bus is lost.
-    pub fn set_down(&mut self, down: bool) {
-        self.down = down;
-    }
-
-    pub fn is_down(&self) -> bool {
-        self.down
+    /// Decide about the next message: true when it gets through.
+    pub fn passes(&mut self) -> bool {
+        !self.down && (self.loss_permille == 0 || self.next_rand() % 1000 >= self.loss_permille)
     }
 
     fn next_rand(&mut self) -> u32 {
@@ -607,6 +625,43 @@ impl Bus {
         self.rng = x;
         x
     }
+}
+
+#[derive(Debug, Default)]
+pub struct Bus {
+    faults: LinkFaults,
+    inflight: Vec<InFlight>,
+}
+
+impl Bus {
+    pub fn new(delay_ticks: u64) -> Self {
+        Self {
+            faults: LinkFaults {
+                delay_ticks,
+                ..LinkFaults::default()
+            },
+            inflight: Vec::new(),
+        }
+    }
+
+    /// Delay of the vehicle bus in ticks (10 ms) for frames sent from now on.
+    pub fn set_delay_ticks(&mut self, ticks: u64) {
+        self.faults.delay_ticks = ticks;
+    }
+
+    /// Probability (per mille) that a frame is lost on the vehicle bus.
+    pub fn set_loss_permille(&mut self, permille: u32) {
+        self.faults.set_loss_permille(permille);
+    }
+
+    /// Bus down: every frame on the vehicle bus is lost.
+    pub fn set_down(&mut self, down: bool) {
+        self.faults.down = down;
+    }
+
+    pub fn is_down(&self) -> bool {
+        self.faults.down
+    }
 
     /// Queue a frame for all of its receivers.
     ///
@@ -615,15 +670,10 @@ impl Bus {
     pub fn send(&mut self, now_tick: u64, frame: Frame) {
         for &to in frame.receivers() {
             let direct = to == Node::Plant;
-            if !direct {
-                if self.down {
-                    continue;
-                }
-                if self.loss_permille > 0 && self.next_rand() % 1000 < self.loss_permille {
-                    continue;
-                }
+            if !direct && !self.faults.passes() {
+                continue;
             }
-            let delay = if direct { 0 } else { self.delay_ticks };
+            let delay = if direct { 0 } else { self.faults.delay_ticks };
             self.inflight.push(InFlight {
                 due_tick: now_tick + delay,
                 to,
